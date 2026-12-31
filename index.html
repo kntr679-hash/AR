@@ -13,7 +13,6 @@
     button:disabled{opacity:.5}
     .ar #start,#bar .g{display:none}
     .ar #bar .g{display:block}
-    .kick #mode{background:#ff5d5d;color:#fff}
   </style>
 </head>
 <body>
@@ -21,7 +20,6 @@
     <p id="msg">読み込み中…</p>
     <div id="bar">
       <button id="start" disabled>ARをはじめる</button>
-      <button class="g" id="mode">並べるモード</button>
       <button class="g" id="undo">1個消す</button>
       <button class="g" id="clear">全部消す</button>
     </div>
@@ -37,7 +35,7 @@
         import(cdn + '/cannon-es@0.20.0')
       ]);
 
-      const H = .1, W = .05, T = .012, GAP = .042, MAX = 180;
+      const H = .09, W = .045, T = .012, GAP = .04, MAX = 150;
 
       const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
       renderer.setPixelRatio(1);
@@ -55,7 +53,7 @@
       world.defaultContactMaterial.restitution = .1;
 
       const reticle = new THREE.Mesh(
-        new THREE.RingGeometry(.022, .03, 24).rotateX(-Math.PI / 2),
+        new THREE.RingGeometry(.02, .028, 24).rotateX(-Math.PI / 2),
         new THREE.MeshBasicMaterial({ color: 0xffd23f })
       );
       reticle.matrixAutoUpdate = false;
@@ -63,12 +61,15 @@
       scene.add(reticle);
 
       const geo = new THREE.BoxGeometry(W, H, T);
+      const hitGeo = new THREE.BoxGeometry(W * 1.8, H * 1.4, T * 5);
+      const hitMat = new THREE.MeshBasicMaterial({ visible: false });
       const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
       const ray = new THREE.Raycaster();
+      const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
       const list = [];
-      let drawing = false, last = null, hitSource = null, placeMode = true;
-      let prevTouch = null;
+      let hitSource = null, baseY = null;
+      let isTouching = false, touchMode = null, lastPos = null, prevScreen = null;
 
       function add(p, dir) {
         if (list.length >= MAX) return;
@@ -93,10 +94,13 @@
         mesh.position.copy(body.position);
         mesh.quaternion.copy(body.quaternion);
 
+        const hitBox = new THREE.Mesh(hitGeo, hitMat);
+        mesh.add(hitBox);
+
         world.addBody(floor);
         world.addBody(body);
         scene.add(mesh);
-        list.push({ body, floor, mesh, dir: dir.clone() });
+        list.push({ body, floor, mesh, hitBox, dir: dir.clone() });
       }
 
       function remove() {
@@ -109,48 +113,99 @@
 
       function kick(d, vec, power) {
         d.body.wakeUp();
-        const f = Math.min(Math.max(power, .0035), .04);
+        const f = Math.min(Math.max(power, .0035), .035);
         const top = new C.Vec3(d.body.position.x, d.body.position.y + H * .3, d.body.position.z);
-        d.body.applyImpulse(new C.Vec3(vec.x * f, f * .3, vec.z * f), top);
+        d.body.applyImpulse(new C.Vec3(vec.x * f, f * .35, vec.z * f), top);
       }
 
-      function trace() {
-        if (!drawing || !placeMode || !reticle.visible) return;
-        const p = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
-        if (!last) { last = p; return; }
-        const diff = p.clone().sub(last).setY(0);
-        const dist = diff.length();
-        if (dist < GAP) return;
-
-        const dir = diff.clone().normalize();
-        const steps = Math.floor(dist / GAP);
-        for (let i = 1; i <= steps; i++) {
-          const pos = last.clone().addScaledVector(dir, GAP * i);
-          pos.y = p.y;
-          if (!list.length) add(last, dir);
-          add(pos, dir);
-          last = pos;
-        }
-      }
-
-      function hitDomino(clientX, clientY, speed) {
-        if (!list.length) return;
+      function screenToPlane(clientX, clientY, yHeight) {
         const ndc = new THREE.Vector2(
           (clientX / innerWidth) * 2 - 1,
           -(clientY / innerHeight) * 2 + 1
         );
         const xrCam = renderer.xr.getCamera();
         ray.setFromCamera(ndc, xrCam);
+        dragPlane.constant = -yHeight;
+        const target = new THREE.Vector3();
+        if (!ray.ray.intersectPlane(dragPlane, target)) return null;
+        if (target.distanceTo(xrCam.position) > 3.0) return null;
+        return target;
+      }
 
-        const hits = ray.intersectObjects(list.map(d => d.mesh));
-        if (hits.length > 0) {
-          const hitMesh = hits[0].object;
-          const target = list.find(d => d.mesh === hitMesh);
-          if (target) {
-            const fwd = ray.ray.direction.clone().setY(0).normalize();
-            kick(target, fwd, .004 + speed * .0004);
+      function findHitDomino(clientX, clientY) {
+        if (!list.length) return null;
+        const ndc = new THREE.Vector2(
+          (clientX / innerWidth) * 2 - 1,
+          -(clientY / innerHeight) * 2 + 1
+        );
+        ray.setFromCamera(ndc, renderer.xr.getCamera());
+        const hits = ray.intersectObjects(list.map(d => d.hitBox));
+        if (!hits.length) return null;
+        return list.find(d => d.hitBox === hits[0].object) || null;
+      }
+
+      function handleTouchStart(x, y) {
+        isTouching = true;
+        prevScreen = { x, y };
+
+        const hit = findHitDomino(x, y);
+        if (hit) {
+          touchMode = 'kick';
+          const fwd = ray.ray.direction.clone().setY(0).normalize();
+          kick(hit, fwd, .0045);
+          return;
+        }
+
+        if (reticle.visible) {
+          const rp = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
+          baseY = rp.y;
+          const p = screenToPlane(x, y, baseY);
+          if (p) {
+            touchMode = 'draw';
+            lastPos = p;
           }
         }
+      }
+
+      function handleTouchMove(x, y) {
+        if (!isTouching || !prevScreen) return;
+        const speed = Math.hypot(x - prevScreen.x, y - prevScreen.y);
+        prevScreen = { x, y };
+
+        if (touchMode === 'kick') {
+          const hit = findHitDomino(x, y);
+          if (hit) {
+            const fwd = ray.ray.direction.clone().setY(0).normalize();
+            kick(hit, fwd, .004 + speed * .0006);
+          }
+          return;
+        }
+
+        if (touchMode === 'draw' && lastPos !== null && baseY !== null) {
+          const p = screenToPlane(x, y, baseY);
+          if (!p) return;
+          const diff = p.clone().sub(lastPos).setY(0);
+          const dist = diff.length();
+          if (dist < GAP) return;
+          if (dist > 0.35) { lastPos = p; return; }
+
+          const dir = diff.clone().normalize();
+          const steps = Math.min(Math.floor(dist / GAP), 3);
+          for (let i = 1; i <= steps; i++) {
+            const pos = lastPos.clone().addScaledVector(dir, GAP * i);
+            pos.y = baseY;
+            if (!list.length) add(lastPos, dir);
+            add(pos, dir);
+            lastPos = pos;
+          }
+        }
+      }
+
+      function handleTouchEnd() {
+        isTouching = false;
+        touchMode = null;
+        lastPos = null;
+        prevScreen = null;
       }
 
       let prev = 0;
@@ -163,10 +218,9 @@
           if (ref && hitSource) {
             const results = xr.getHitTestResults(hitSource);
             const pose = results[0]?.getPose(ref);
-            reticle.visible = !!pose && placeMode;
+            reticle.visible = !!pose;
             if (pose) reticle.matrix.fromArray(pose.transform.matrix);
           }
-          trace();
           if (list.length > 0) {
             world.step(1 / 60, dt, 3);
             for (const d of list) {
@@ -193,58 +247,38 @@
           step = '3';
           const viewer = await session.requestReferenceSpace('viewer');
           hitSource = await session.requestHitTestSource({ space: viewer });
-
-          session.addEventListener('selectstart', () => {
-            if (placeMode) { drawing = true; last = null; }
-          });
-          session.addEventListener('selectend', () => { drawing = false; last = null; });
           session.addEventListener('end', () => location.reload());
 
-          say('画面を長押しでなぞるとすーっと並びます！右下のボタンで「弾くモード」に切替できます。');
+          say('黄色い輪が出たら準備OK！床や机の上を指でなぞると並び、ドミノを直接つつくと倒れます。');
         } catch (e) {
           say(`開始失敗 [${step}]: ${e.message}`);
         }
       }
 
       $('ui').addEventListener('touchstart', e => {
-        if (e.target.closest('#bar') || placeMode) return;
+        if (e.target.closest('#bar')) return;
         const t = e.touches[0];
-        prevTouch = { x: t.clientX, y: t.clientY };
-        hitDomino(t.clientX, t.clientY, 0);
+        handleTouchStart(t.clientX, t.clientY);
       }, { passive: true });
 
       $('ui').addEventListener('touchmove', e => {
-        if (e.target.closest('#bar') || placeMode || !prevTouch) return;
+        if (e.target.closest('#bar')) return;
         const t = e.touches[0];
-        const dx = t.clientX - prevTouch.x;
-        const dy = t.clientY - prevTouch.y;
-        const speed = Math.hypot(dx, dy);
-        prevTouch = { x: t.clientX, y: t.clientY };
-        hitDomino(t.clientX, t.clientY, speed);
+        handleTouchMove(t.clientX, t.clientY);
       }, { passive: true });
+
+      $('ui').addEventListener('touchend', handleTouchEnd, { passive: true });
+      $('ui').addEventListener('touchcancel', handleTouchEnd, { passive: true });
 
       $('bar').addEventListener('beforexrselect', e => e.preventDefault());
       $('start').onclick = start;
-      $('mode').onclick = () => {
-        placeMode = !placeMode;
-        document.body.classList.toggle('kick', !placeMode);
-        $('mode').textContent = placeMode ? '並べるモード' : '弾く・蹴るモード';
-        say(placeMode
-          ? '【並べるモード】画面をなぞってドミノを並べよう！'
-          : '【弾く・蹴るモード】ドミノを指でチョンと触ったり、素早くスワイプして吹っ飛ばそう！');
-      };
       $('undo').onclick = remove;
-      $('clear').onclick = () => { while (list.length) remove(); last = null; };
+      $('clear').onclick = () => { while (list.length) remove(); lastPos = null; };
 
       renderer.setAnimationLoop(frame);
       const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
-      $('start').disabled = !ok;
-      say(ok ? 'v10(安定版): 床を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
-    } catch (e) {
-      say('初期化エラー: ' + e.message);
-    }
-  </script>
-</body>
-</html>
-
-
+$('start').disabled = !ok;
+say(ok ? 'v11: 机や床を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+} catch (e) {
+say('初期化エラー: ' + e.message);
+}

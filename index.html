@@ -30,7 +30,7 @@ const $ = id => document.getElementById(id), say = t => $('msg').textContent = t
 try {
   const cdn = ['https:/', 'esm.sh'].join('/');
   const [THREE, C] = await Promise.all([import(cdn + '/three@0.170.0'), import(cdn + '/cannon-es@0.20.0')]);
-  const H = .09, W = .045, T = .012, GAP = .042, MAX = 150;
+  const H = .09, W = .045, T = .012, GAP = .04, MAX = 150;
 
   const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
   renderer.setPixelRatio(1); renderer.setSize(innerWidth, innerHeight); renderer.xr.enabled = true;
@@ -41,14 +41,14 @@ try {
 
   const world = new C.World({ gravity: new C.Vec3(0, -9.8, 0), allowSleep: true });
   world.solver.iterations = 15;
-  world.defaultContactMaterial.friction = .6;
+  world.defaultContactMaterial.friction = .65;
   world.defaultContactMaterial.restitution = .05;
 
   const reticle = new THREE.Mesh(new THREE.RingGeometry(.02, .028, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd23f }));
   reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
 
   const geo = new THREE.BoxGeometry(W, H, T);
-  const hitGeo = new THREE.BoxGeometry(W * 2.6, H * 1.8, T * 8);
+  const hitGeo = new THREE.BoxGeometry(W * 2.8, H * 2.0, T * 9);
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
   const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
   const ray = new THREE.Raycaster();
@@ -61,22 +61,22 @@ try {
     const yaw = Math.atan2(dir.x, dir.z);
 
     const floor = new C.Body({ mass: 0 });
-    floor.addShape(new C.Box(new C.Vec3(.12, .015, .12)));
-    floor.position.set(p.x, p.y - .015, p.z);
+    floor.addShape(new C.Box(new C.Vec3(.035, .005, .018)));
+    floor.position.set(p.x, p.y - .005, p.z);
+    floor.quaternion.setFromEuler(0, yaw, 0);
 
-    const thick = stable ? T * 1.6 : T * 0.85;
+    const thick = stable ? T * 1.5 : T * 0.85;
     const body = new C.Body({
       mass: .025,
       shape: new C.Box(new C.Vec3(W / 2, H / 2, thick / 2)),
-      linearDamping: stable ? .15 : .02,
-      angularDamping: stable ? .25 : .02,
-      sleepSpeedLimit: .01,
-      sleepTimeLimit: 1.0
+      linearDamping: stable ? .2 : .02,
+      angularDamping: stable ? .3 : .02,
+      sleepSpeedLimit: .015,
+      sleepTimeLimit: .8
     });
 
-    const tilt = stable ? 0 : (Math.random() - .5) * .18;
-    const bump = stable ? 0 : (Math.random() - .5) * .004;
-    body.position.set(p.x, p.y + H / 2 + .001 + bump, p.z);
+    const tilt = stable ? 0 : (Math.random() - .5) * .16;
+    body.position.set(p.x, p.y + H / 2 + .0005, p.z);
     body.quaternion.setFromEuler(tilt, yaw, (Math.random() - .5) * tilt);
 
     const mesh = new THREE.Mesh(geo, mats[list.length % 4]);
@@ -84,7 +84,7 @@ try {
     const hitBox = new THREE.Mesh(hitGeo, hitMat); mesh.add(hitBox);
 
     world.addBody(floor); world.addBody(body); scene.add(mesh);
-    list.push({ body, floor, mesh, hitBox });
+    list.push({ body, floor, mesh, hitBox, dir: dir.clone() });
   }
 
   function remove() {
@@ -94,11 +94,19 @@ try {
 
   function kick(d, vec, pow) {
     d.body.wakeUp();
-    const f = Math.min(Math.max(pow, .008), .06);
+    const f = Math.min(Math.max(pow, .012), .07);
+    const dir = (vec.lengthSq() > .01) ? vec : d.dir;
     d.body.applyImpulse(
-      new C.Vec3(vec.x * f, f * .35, vec.z * f),
-      new C.Vec3(d.body.position.x, d.body.position.y + H * .35, d.body.position.z)
+      new C.Vec3(dir.x * f, f * .35, dir.z * f),
+      new C.Vec3(d.body.position.x, d.body.position.y + H * .38, d.body.position.z)
     );
+  }
+
+  function getCamForward() {
+    const xrCam = renderer.xr.getCamera();
+    const cam = (xrCam.cameras && xrCam.cameras[0]) ? xrCam.cameras[0] : xrCam;
+    const v = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.getWorldQuaternion(new THREE.Quaternion())).setY(0);
+    return v.lengthSq() > .001 ? v.normalize() : new THREE.Vector3(0, 0, -1);
   }
 
   function findHit(ax, ay) {
@@ -113,20 +121,21 @@ try {
   }
 
   function processXR(xr, ref) {
-    if (!activeInput || !activeInput.gamepad) return;
-    const [ax = 0, ay = 0] = activeInput.gamepad.axes;
-    const spd = prevAxes ? Math.hypot(ax - prevAxes[0], ay - prevAxes[1]) * 350 : 0;
+    if (!activeInput) return;
+    const axes = activeInput.gamepad?.axes;
+    const ax = axes ? axes[0] : 0, ay = axes ? axes[1] : 0;
+    const spd = prevAxes ? Math.hypot(ax - prevAxes[0], ay - prevAxes[1]) * 400 : 0;
     prevAxes = [ax, ay];
 
     if (!mode) {
       const hit = findHit(ax, ay);
-      if (hit) { mode = 'kick'; kick(hit, ray.ray.direction.clone().setY(0).normalize(), .01); return; }
+      if (hit) { mode = 'kick'; kick(hit, getCamForward(), .015); return; }
       mode = 'draw';
     }
 
     if (mode === 'kick') {
       const hit = findHit(ax, ay);
-      if (hit) kick(hit, ray.ray.direction.clone().setY(0).normalize(), .008 + spd * .0012);
+      if (hit) kick(hit, getCamForward(), .012 + spd * .0015);
       return;
     }
 
@@ -140,13 +149,14 @@ try {
       if (!lastPos) { lastPos = p; return; }
       const diff = p.clone().sub(lastPos), flatDist = Math.hypot(diff.x, diff.z);
       if (flatDist < GAP) return;
-      if (flatDist > .3) { lastPos = p; return; }
+      if (flatDist > .25 || Math.abs(diff.y) > .15) { lastPos = p; return; }
 
       const dir = new THREE.Vector3(diff.x, 0, diff.z).normalize();
       const steps = Math.min(Math.floor(flatDist / GAP), 3);
       for (let i = 1; i <= steps; i++) {
         const t = (GAP * i) / flatDist;
         const pos = lastPos.clone().lerp(p, t);
+        pos.y = THREE.MathUtils.lerp(lastPos.y, p.y, t);
         if (!list.length) add(lastPos, dir);
         add(pos, dir);
       }
@@ -179,7 +189,10 @@ try {
   $('start').onclick = async () => {
     try {
       const session = await navigator.xr.requestSession('immersive-ar', {
-        requiredFeatures: ['local-floor', 'hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root: $('ui') }
+        requiredFeatures: ['local-floor', 'hit-test'],
+        optionalFeatures: ['dom-overlay', 'depth-sensing'],
+        domOverlay: { root: $('ui') },
+        depthSensing: { usagePreference: ['gpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] }
       });
       await renderer.xr.setSession(session);
       document.body.classList.add('ar');
@@ -195,21 +208,21 @@ try {
         if (touchHitSource) { touchHitSource.cancel(); touchHitSource = null; }
       });
       session.addEventListener('end', () => location.reload());
-      say('段差や布団の上をそのままなぞると高さに合わせて並びます！ドミノを触ると吹っ飛びます。');
+      say('なぞって並べて、ドミノを触ると吹っ飛びます！左下のボタンで不安定モード切替。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
     stable = !stable;
     document.body.classList.toggle('unstable', !stable);
     $('stab').textContent = stable ? '安定モード' : '不安定モード';
-    say(stable ? '【安定モード】しっかり自立します。' : '【不安定モード】バランスが悪く、置いたそばからグラついて倒れます！');
+    say(stable ? '【安定モード】隣と干渉せずしっかり自立します。' : '【不安定モード】グラつきやすくスリル満点！');
   };
   $('undo').onclick = remove;
   $('clear').onclick = () => { while (list.length) remove(); lastPos = null; };
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v15: 布団や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v16: 布団や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

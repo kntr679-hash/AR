@@ -13,7 +13,7 @@ button{flex:1;padding:16px 4px;font-size:16px;font-weight:700;border:0;border-ra
 .ar #start,#bar .g{display:none}
 .ar #bar .g{display:block}
 </style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","cannon":"https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"}}</script>
+<script type="importmap">{"imports":{"three":"https://jsdelivr.net","cannon":"https://jsdelivr.net"}}</script>
 </head>
 <body>
 <div id="ui">
@@ -135,10 +135,13 @@ async function start(){
   try{
     const session=await navigator.xr.requestSession('immersive-ar',{
       requiredFeatures:['hit-test','dom-overlay'],
-      optionalFeatures:['depth-sensing'],
+      optionalFeatures:['local-floor','depth-sensing'],
       domOverlay:{root:$('ui')},
       depthSensing:{usagePreference:['cpu-optimized'],dataFormatPreference:['luminance-alpha','float32']}
     });
+    if (!session.enabledFeatures?.includes('local-floor')) {
+      renderer.xr.setReferenceSpaceType('local');
+    }
     await renderer.xr.setSession(session);
     document.body.classList.add('ar');
     const viewer=await session.requestReferenceSpace('viewer');

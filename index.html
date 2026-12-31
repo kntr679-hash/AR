@@ -74,7 +74,6 @@
       function add(p, dir) {
         if (list.length >= MAX) return;
         const yaw = Math.atan2(dir.x, dir.z);
-
         const floor = new C.Body({ mass: 0 });
         floor.addShape(new C.Box(new C.Vec3(.06, .01, GAP * .8)));
         floor.position.set(p.x, p.y - .01, p.z);
@@ -119,10 +118,7 @@
       }
 
       function screenToPlane(clientX, clientY, yHeight) {
-        const ndc = new THREE.Vector2(
-          (clientX / innerWidth) * 2 - 1,
-          -(clientY / innerHeight) * 2 + 1
-        );
+        const ndc = new THREE.Vector2((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
         const xrCam = renderer.xr.getCamera();
         ray.setFromCamera(ndc, xrCam);
         dragPlane.constant = -yHeight;
@@ -134,20 +130,15 @@
 
       function findHitDomino(clientX, clientY) {
         if (!list.length) return null;
-        const ndc = new THREE.Vector2(
-          (clientX / innerWidth) * 2 - 1,
-          -(clientY / innerHeight) * 2 + 1
-        );
+        const ndc = new THREE.Vector2((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
         ray.setFromCamera(ndc, renderer.xr.getCamera());
         const hits = ray.intersectObjects(list.map(d => d.hitBox));
-        if (!hits.length) return null;
-        return list.find(d => d.hitBox === hits[0].object) || null;
+        return hits.length ? (list.find(d => d.hitBox === hits[0].object) || null) : null;
       }
 
       function handleTouchStart(x, y) {
         isTouching = true;
         prevScreen = { x, y };
-
         const hit = findHitDomino(x, y);
         if (hit) {
           touchMode = 'kick';
@@ -155,15 +146,10 @@
           kick(hit, fwd, .0045);
           return;
         }
-
         if (reticle.visible) {
-          const rp = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
-          baseY = rp.y;
+          baseY = new THREE.Vector3().setFromMatrixPosition(reticle.matrix).y;
           const p = screenToPlane(x, y, baseY);
-          if (p) {
-            touchMode = 'draw';
-            lastPos = p;
-          }
+          if (p) { touchMode = 'draw'; lastPos = p; }
         }
       }
 
@@ -180,15 +166,13 @@
           }
           return;
         }
-
-        if (touchMode === 'draw' && lastPos !== null && baseY !== null) {
+        if (touchMode === 'draw' && lastPos && baseY !== null) {
           const p = screenToPlane(x, y, baseY);
           if (!p) return;
           const diff = p.clone().sub(lastPos).setY(0);
           const dist = diff.length();
           if (dist < GAP) return;
           if (dist > 0.35) { lastPos = p; return; }
-
           const dir = diff.clone().normalize();
           const steps = Math.min(Math.floor(dist / GAP), 3);
           for (let i = 1; i <= steps; i++) {
@@ -202,22 +186,17 @@
       }
 
       function handleTouchEnd() {
-        isTouching = false;
-        touchMode = null;
-        lastPos = null;
-        prevScreen = null;
+        isTouching = false; touchMode = null; lastPos = null; prevScreen = null;
       }
 
       let prev = 0;
       function frame(time, xr) {
         const dt = Math.min((time - prev) / 1000, .05);
         prev = time;
-
         if (xr) {
           const ref = renderer.xr.getReferenceSpace();
           if (ref && hitSource) {
-            const results = xr.getHitTestResults(hitSource);
-            const pose = results[0]?.getPose(ref);
+            const pose = xr.getHitTestResults(hitSource)[0]?.getPose(ref);
             reticle.visible = !!pose;
             if (pose) reticle.matrix.fromArray(pose.transform.matrix);
           }
@@ -243,12 +222,10 @@
           step = '2';
           await renderer.xr.setSession(session);
           document.body.classList.add('ar');
-
           step = '3';
           const viewer = await session.requestReferenceSpace('viewer');
           hitSource = await session.requestHitTestSource({ space: viewer });
           session.addEventListener('end', () => location.reload());
-
           say('黄色い輪が出たら準備OK！床や机の上を指でなぞると並び、ドミノを直接つつくと倒れます。');
         } catch (e) {
           say(`開始失敗 [${step}]: ${e.message}`);
@@ -256,17 +233,11 @@
       }
 
       $('ui').addEventListener('touchstart', e => {
-        if (e.target.closest('#bar')) return;
-        const t = e.touches[0];
-        handleTouchStart(t.clientX, t.clientY);
+        if (!e.target.closest('#bar')) handleTouchStart(e.touches[0].clientX, e.touches[0].clientY);
       }, { passive: true });
-
       $('ui').addEventListener('touchmove', e => {
-        if (e.target.closest('#bar')) return;
-        const t = e.touches[0];
-        handleTouchMove(t.clientX, t.clientY);
+        if (!e.target.closest('#bar')) handleTouchMove(e.touches[0].clientX, e.touches[0].clientY);
       }, { passive: true });
-
       $('ui').addEventListener('touchend', handleTouchEnd, { passive: true });
       $('ui').addEventListener('touchcancel', handleTouchEnd, { passive: true });
 
@@ -277,8 +248,11 @@
 
       renderer.setAnimationLoop(frame);
       const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
-$('start').disabled = !ok;
-say(ok ? 'v11: 机や床を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
-} catch (e) {
-say('初期化エラー: ' + e.message);
-}
+      $('start').disabled = !ok;
+      say(ok ? 'v11: 机や床を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+    } catch (e) {
+      say('初期化エラー: ' + e.message);
+    }
+  </script>
+</body>
+</html>

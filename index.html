@@ -13,6 +13,7 @@
     button:disabled{opacity:.5}
     .ar #start,#bar .g{display:none}
     .ar #bar .g{display:block}
+    .kick #mode{background:#ff5d5d;color:#fff}
   </style>
 </head>
 <body>
@@ -20,7 +21,7 @@
     <p id="msg">読み込み中…</p>
     <div id="bar">
       <button id="start" disabled>ARをはじめる</button>
-      <button class="g" id="mode">モード: 並べる</button>
+      <button class="g" id="mode">並べるモード</button>
       <button class="g" id="undo">1個消す</button>
       <button class="g" id="clear">全部消す</button>
     </div>
@@ -49,7 +50,7 @@
       scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 3));
 
       const world = new C.World({ gravity: new C.Vec3(0, -9.8, 0), allowSleep: true });
-      world.solver.iterations = 12;
+      world.solver.iterations = 10;
       world.defaultContactMaterial.friction = .55;
       world.defaultContactMaterial.restitution = .1;
 
@@ -63,9 +64,11 @@
 
       const geo = new THREE.BoxGeometry(W, H, T);
       const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
+      const ray = new THREE.Raycaster();
 
       const list = [];
-      let drawing = false, last = null, hitSource = null, placeMode = true, checkIdx = 0;
+      let drawing = false, last = null, hitSource = null, placeMode = true;
+      let prevTouch = null;
 
       function add(p, dir) {
         if (list.length >= MAX) return;
@@ -93,7 +96,7 @@
         world.addBody(floor);
         world.addBody(body);
         scene.add(mesh);
-        list.push({ body, floor, mesh, dir: dir.clone(), prevReal: 0, hitCool: 0 });
+        list.push({ body, floor, mesh, dir: dir.clone() });
       }
 
       function remove() {
@@ -106,10 +109,9 @@
 
       function kick(d, vec, power) {
         d.body.wakeUp();
-        const f = Math.min(Math.max(power, .003), .035);
+        const f = Math.min(Math.max(power, .0035), .04);
         const top = new C.Vec3(d.body.position.x, d.body.position.y + H * .3, d.body.position.z);
-        d.body.applyImpulse(new C.Vec3(vec.x * f, f * .25, vec.z * f), top);
-        d.hitCool = 20;
+        d.body.applyImpulse(new C.Vec3(vec.x * f, f * .3, vec.z * f), top);
       }
 
       function trace() {
@@ -131,77 +133,49 @@
         }
       }
 
-      function touchReal(xr, ref) {
-        if (!list.length || drawing || !xr.getDepthInformation) return;
-        const view = xr.getViewerPose(ref)?.views[0];
-        if (!view) return;
+      function hitDomino(clientX, clientY, speed) {
+        if (!list.length) return;
+        const ndc = new THREE.Vector2(
+          (clientX / innerWidth) * 2 - 1,
+          -(clientY / innerHeight) * 2 + 1
+        );
+        const xrCam = renderer.xr.getCamera();
+        ray.setFromCamera(ndc, xrCam);
 
-        let depth = null;
-        try { depth = xr.getDepthInformation(view); } catch { return; }
-        if (!depth) return;
-
-        const inv = new THREE.Matrix4().fromArray(view.transform.inverse.matrix);
-        const proj = new THREE.Matrix4().fromArray(view.projectionMatrix);
-        const q = view.transform.orientation;
-        const camFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w)).setY(0).normalize();
-
-        const batch = Math.min(list.length, 15);
-        for (let i = 0; i < batch; i++) {
-          checkIdx = (checkIdx + 1) % list.length;
-          const d = list[checkIdx];
-          if (d.hitCool > 0) { d.hitCool--; continue; }
-
-          const v = new THREE.Vector3(d.body.position.x, d.body.position.y, d.body.position.z).applyMatrix4(inv);
-          const z = -v.z;
-          v.applyMatrix4(proj);
-
-          if (z < .15 || z > 1.8 || Math.abs(v.x) > .92 || Math.abs(v.y) > .92) {
-            d.prevReal = 0;
-            continue;
+        const hits = ray.intersectObjects(list.map(d => d.mesh));
+        if (hits.length > 0) {
+          const hitMesh = hits[0].object;
+          const target = list.find(d => d.mesh === hitMesh);
+          if (target) {
+            const fwd = ray.ray.direction.clone().setY(0).normalize();
+            kick(target, fwd, .004 + speed * .0004);
           }
-
-          let real = 0;
-          try { real = depth.getDepthInMeters((v.x + 1) / 2, (1 - v.y) / 2); } catch { continue; }
-          if (real <= 0) { d.prevReal = 0; continue; }
-
-          const diff = z - real;
-          if (diff > -.02 && diff < .06) {
-            const speed = d.prevReal > 0 ? Math.max(0, d.prevReal - real) : 0;
-            const power = .0035 + speed * .15;
-            kick(d, camFwd, power);
-          }
-          d.prevReal = real;
         }
       }
 
       let prev = 0;
       function frame(time, xr) {
-        try {
-          const dt = Math.min((time - prev) / 1000, .05);
-          prev = time;
+        const dt = Math.min((time - prev) / 1000, .05);
+        prev = time;
 
-          if (xr) {
-            const ref = renderer.xr.getReferenceSpace();
-            if (ref && hitSource) {
-              const results = xr.getHitTestResults(hitSource);
-              const pose = results[0]?.getPose(ref);
-              reticle.visible = !!pose && placeMode;
-              if (pose) reticle.matrix.fromArray(pose.transform.matrix);
-              touchReal(xr, ref);
-            }
-            trace();
-            if (list.length > 0) {
-              world.step(1 / 60, dt, 3);
-              for (const d of list) {
-                d.mesh.position.copy(d.body.position);
-                d.mesh.quaternion.copy(d.body.quaternion);
-              }
+        if (xr) {
+          const ref = renderer.xr.getReferenceSpace();
+          if (ref && hitSource) {
+            const results = xr.getHitTestResults(hitSource);
+            const pose = results[0]?.getPose(ref);
+            reticle.visible = !!pose && placeMode;
+            if (pose) reticle.matrix.fromArray(pose.transform.matrix);
+          }
+          trace();
+          if (list.length > 0) {
+            world.step(1 / 60, dt, 3);
+            for (const d of list) {
+              d.mesh.position.copy(d.body.position);
+              d.mesh.quaternion.copy(d.body.quaternion);
             }
           }
-          renderer.render(scene, camera);
-        } catch (err) {
-          say('エラー: ' + err.message);
         }
+        renderer.render(scene, camera);
       }
 
       async function start() {
@@ -209,9 +183,8 @@
         try {
           const session = await navigator.xr.requestSession('immersive-ar', {
             requiredFeatures: ['local-floor', 'hit-test'],
-            optionalFeatures: ['dom-overlay', 'depth-sensing'],
-            domOverlay: { root: $('ui') },
-            depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] }
+            optionalFeatures: ['dom-overlay'],
+            domOverlay: { root: $('ui') }
           });
           step = '2';
           await renderer.xr.setSession(session);
@@ -223,29 +196,42 @@
 
           session.addEventListener('selectstart', () => {
             if (placeMode) { drawing = true; last = null; }
-            else if (list.length) {
-              const q = renderer.xr.getCamera().quaternion;
-              const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q).setY(0).normalize();
-              kick(list[0], fwd, .005);
-            }
           });
           session.addEventListener('selectend', () => { drawing = false; last = null; });
           session.addEventListener('end', () => location.reload());
 
-          const hasDepth = session.enabledFeatures?.includes('depth-sensing');
-          say(hasDepth
-            ? '画面をなぞるとすーっと並びます！現実の手や足で触る・蹴ると飛んでいきます。'
-            : '画面をなぞるとすーっと並びます！（この端末は手足認識に非対応のため「モード」切替でタップ倒し）');
+          say('画面を長押しでなぞるとすーっと並びます！右下のボタンで「弾くモード」に切替できます。');
         } catch (e) {
           say(`開始失敗 [${step}]: ${e.message}`);
         }
       }
 
+      $('ui').addEventListener('touchstart', e => {
+        if (e.target.closest('#bar') || placeMode) return;
+        const t = e.touches[0];
+        prevTouch = { x: t.clientX, y: t.clientY };
+        hitDomino(t.clientX, t.clientY, 0);
+      }, { passive: true });
+
+      $('ui').addEventListener('touchmove', e => {
+        if (e.target.closest('#bar') || placeMode || !prevTouch) return;
+        const t = e.touches[0];
+        const dx = t.clientX - prevTouch.x;
+        const dy = t.clientY - prevTouch.y;
+        const speed = Math.hypot(dx, dy);
+        prevTouch = { x: t.clientX, y: t.clientY };
+        hitDomino(t.clientX, t.clientY, speed);
+      }, { passive: true });
+
       $('bar').addEventListener('beforexrselect', e => e.preventDefault());
       $('start').onclick = start;
       $('mode').onclick = () => {
         placeMode = !placeMode;
-        $('mode').textContent = placeMode ? 'モード: 並べる' : 'モード: タップで弾く';
+        document.body.classList.toggle('kick', !placeMode);
+        $('mode').textContent = placeMode ? '並べるモード' : '弾く・蹴るモード';
+        say(placeMode
+          ? '【並べるモード】画面をなぞってドミノを並べよう！'
+          : '【弾く・蹴るモード】ドミノを指でチョンと触ったり、素早くスワイプして吹っ飛ばそう！');
       };
       $('undo').onclick = remove;
       $('clear').onclick = () => { while (list.length) remove(); last = null; };
@@ -253,11 +239,12 @@
       renderer.setAnimationLoop(frame);
       const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
       $('start').disabled = !ok;
-      say(ok ? 'v9: 床を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+      say(ok ? 'v10(安定版): 床を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
     } catch (e) {
       say('初期化エラー: ' + e.message);
     }
   </script>
 </body>
 </html>
+
 

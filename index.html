@@ -8,10 +8,11 @@
 body{margin:0;font-family:system-ui,sans-serif;background:#14323a;color:#fff;touch-action:none;user-select:none}
 #ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:calc(12px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom));pointer-events:none}
 #msg{margin:0;padding:10px 12px;background:#000a;border-radius:8px;line-height:1.5;font-size:14px}
-#bar{display:flex;gap:8px;pointer-events:auto}
-button{flex:1;padding:14px 4px;font-size:15px;font-weight:700;border:0;border-radius:8px;background:#ffd23f;color:#111}
+#bar{display:flex;gap:6px;pointer-events:auto}
+button{flex:1;padding:14px 2px;font-size:14px;font-weight:700;border:0;border-radius:8px;background:#ffd23f;color:#111}
 button:disabled{opacity:.5}
 .ar #start,#bar .g{display:none}.ar #bar .g{display:block}
+.unstable #stab{background:#ff5d5d;color:#fff}
 </style>
 </head>
 <body>
@@ -19,6 +20,7 @@ button:disabled{opacity:.5}
   <p id="msg">読み込み中…</p>
   <div id="bar">
     <button id="start" disabled>ARをはじめる</button>
+    <button class="g" id="stab">安定モード</button>
     <button class="g" id="undo">1個消す</button>
     <button class="g" id="clear">全部消す</button>
   </div>
@@ -28,7 +30,7 @@ const $ = id => document.getElementById(id), say = t => $('msg').textContent = t
 try {
   const cdn = ['https:/', 'esm.sh'].join('/');
   const [THREE, C] = await Promise.all([import(cdn + '/three@0.170.0'), import(cdn + '/cannon-es@0.20.0')]);
-  const H = .09, W = .045, T = .012, GAP = .04, MAX = 150;
+  const H = .09, W = .045, T = .012, GAP = .042, MAX = 150;
 
   const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
   renderer.setPixelRatio(1); renderer.setSize(innerWidth, innerHeight); renderer.xr.enabled = true;
@@ -38,29 +40,44 @@ try {
   scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 3));
 
   const world = new C.World({ gravity: new C.Vec3(0, -9.8, 0), allowSleep: true });
-  world.solver.iterations = 10; world.defaultContactMaterial.friction = .55; world.defaultContactMaterial.restitution = .1;
+  world.solver.iterations = 15;
+  world.defaultContactMaterial.friction = .6;
+  world.defaultContactMaterial.restitution = .05;
 
   const reticle = new THREE.Mesh(new THREE.RingGeometry(.02, .028, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd23f }));
   reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
 
   const geo = new THREE.BoxGeometry(W, H, T);
-  const hitGeo = new THREE.BoxGeometry(W * 2.2, H * 1.6, T * 6);
+  const hitGeo = new THREE.BoxGeometry(W * 2.4, H * 1.8, T * 7);
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
   const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
   const list = [];
-  let hitSource = null, activeInput = null, baseY = null, mode = null, lastPos = null, prevAxes = null;
+  let hitSource = null, activeInput = null, baseY = null, mode = null, lastPos = null, prevAxes = null, stable = true;
 
   function add(p, dir) {
     if (list.length >= MAX) return;
     const yaw = Math.atan2(dir.x, dir.z);
-    const floor = new C.Body({ mass: 0 });
-    floor.addShape(new C.Box(new C.Vec3(.06, .01, GAP * .8)));
-    floor.position.set(p.x, p.y - .01, p.z); floor.quaternion.setFromEuler(0, yaw, 0);
 
-    const body = new C.Body({ mass: .02, shape: new C.Box(new C.Vec3(W / 2, H / 2, T / 2)), sleepSpeedLimit: .02, sleepTimeLimit: .4 });
-    body.position.set(p.x, p.y + H / 2 + .001, p.z); body.quaternion.setFromEuler(0, yaw, 0); body.sleep();
+    const floor = new C.Body({ mass: 0 });
+    floor.addShape(new C.Box(new C.Vec3(.15, .02, .15)));
+    floor.position.set(p.x, p.y - .02, p.z);
+
+    const thick = stable ? T * 1.6 : T * 0.85;
+    const body = new C.Body({
+      mass: .025,
+      shape: new C.Box(new C.Vec3(W / 2, H / 2, thick / 2)),
+      linearDamping: stable ? .15 : .02,
+      angularDamping: stable ? .25 : .02,
+      sleepSpeedLimit: .01,
+      sleepTimeLimit: 1.0
+    });
+
+    const tilt = stable ? 0 : (Math.random() - .5) * .18;
+    const bump = stable ? 0 : (Math.random() - .5) * .004;
+    body.position.set(p.x, p.y + H / 2 + .001 + bump, p.z);
+    body.quaternion.setFromEuler(tilt, yaw, (Math.random() - .5) * tilt);
 
     const mesh = new THREE.Mesh(geo, mats[list.length % 4]);
     mesh.position.copy(body.position); mesh.quaternion.copy(body.quaternion);
@@ -77,13 +94,17 @@ try {
 
   function kick(d, vec, pow) {
     d.body.wakeUp();
-    const f = Math.min(Math.max(pow, .004), .04);
-    d.body.applyImpulse(new C.Vec3(vec.x * f, f * .35, vec.z * f), new C.Vec3(d.body.position.x, d.body.position.y + H * .3, d.body.position.z));
+    const f = Math.min(Math.max(pow, .006), .05);
+    d.body.applyImpulse(
+      new C.Vec3(vec.x * f, f * .3, vec.z * f),
+      new C.Vec3(d.body.position.x, d.body.position.y + H * .35, d.body.position.z)
+    );
   }
 
   function setRayFromAxes(ax, ay) {
     const xrCam = renderer.xr.getCamera();
     const cam = (xrCam.cameras && xrCam.cameras[0]) ? xrCam.cameras[0] : xrCam;
+    cam.updateMatrixWorld(true);
     ray.setFromCamera(new THREE.Vector2(ax, -ay), cam);
   }
 
@@ -106,7 +127,7 @@ try {
     if (!prevAxes) {
       prevAxes = [ax, ay];
       const hit = findHit(ax, ay);
-      if (hit) { mode = 'kick'; kick(hit, ray.ray.direction.clone().setY(0).normalize(), .005); return; }
+      if (hit) { mode = 'kick'; kick(hit, ray.ray.direction.clone().setY(0).normalize(), .008); return; }
       if (reticle.visible) {
         baseY = new THREE.Vector3().setFromMatrixPosition(reticle.matrix).y;
         const p = toPlane(ax, ay, baseY);
@@ -115,12 +136,12 @@ try {
       return;
     }
 
-    const spd = Math.hypot(ax - prevAxes[0], ay - prevAxes[1]) * 300;
+    const spd = Math.hypot(ax - prevAxes[0], ay - prevAxes[1]) * 350;
     prevAxes = [ax, ay];
 
     if (mode === 'kick') {
       const hit = findHit(ax, ay);
-      if (hit) kick(hit, ray.ray.direction.clone().setY(0).normalize(), .0045 + spd * .0007);
+      if (hit) kick(hit, ray.ray.direction.clone().setY(0).normalize(), .007 + spd * .001);
     } else if (mode === 'draw' && lastPos && baseY !== null) {
       const p = toPlane(ax, ay, baseY); if (!p) return;
       const diff = p.clone().sub(lastPos).setY(0), dist = diff.length();
@@ -147,7 +168,7 @@ try {
       }
       processXRInput();
       if (list.length) {
-        world.step(1 / 60, dt, 3);
+        world.step(1 / 60, dt, 4);
         for (const d of list) { d.mesh.position.copy(d.body.position); d.mesh.quaternion.copy(d.body.quaternion); }
       }
     }
@@ -166,15 +187,21 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; prevAxes = null; mode = null; });
       session.addEventListener('selectend', () => { activeInput = null; prevAxes = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('黄色い輪が出たら準備OK！床や机を指でなぞると並び、ドミノを触ると倒れます。');
+      say('なぞって並べて、ドミノを触ると連鎖して倒れます！左下のボタンで不安定モードに切替可能。');
     } catch (e) { say('開始失敗: ' + e.message); }
+  };
+  $('stab').onclick = () => {
+    stable = !stable;
+    document.body.classList.toggle('unstable', !stable);
+    $('stab').textContent = stable ? '安定モード' : '不安定モード';
+    say(stable ? '【安定モード】倒れにくくしっかり自立します。' : '【不安定モード】布団の上のようにグラつき、置いたそばから倒れるスリル仕様！');
   };
   $('undo').onclick = remove;
   $('clear').onclick = () => { while (list.length) remove(); lastPos = null; };
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v13: 机や床を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v14: 机や布団を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

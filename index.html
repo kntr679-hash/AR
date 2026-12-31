@@ -10,232 +10,188 @@
     #msg{margin:0;padding:10px 12px;background:#000a;border-radius:8px;line-height:1.6;word-break:break-all}
     #bar{display:flex;gap:8px;pointer-events:auto}
     button{flex:1;padding:16px 4px;font-size:16px;font-weight:700;border:0;border-radius:8px;background:#ffd23f;color:#111}
+    button:disabled{opacity:.5}
     .ar #start,#bar .g{display:none}
     .ar #bar .g{display:block}
   </style>
-  <script>
-    const base = 'https://' + 'esm.sh' + '/';
-    const im = document.createElement('script');
-    im.type = 'importmap';
-    im.textContent = JSON.stringify({
-      imports: {
-        three: base + 'three@0.170.0',
-        cannon: base + 'cannon-es@0.20.0'
-      }
-    });
-    document.currentScript.after(im);
-  </script>
 </head>
 <body>
   <div id="ui">
     <p id="msg">読み込み中…</p>
     <div id="bar">
-      <button id="start">ARをはじめる</button>
+      <button id="start" disabled>ARをはじめる</button>
       <button class="g" id="push">指で倒す</button>
       <button class="g" id="undo">1個消す</button>
       <button class="g" id="clear">全部消す</button>
     </div>
   </div>
   <script type="module">
-    import * as THREE from 'three';
-    import * as C from 'cannon';
-
     const $ = id => document.getElementById(id);
     const say = t => $('msg').textContent = t;
 
-    const H = .1, W = .05, T = .012, GAP = .045, MAX = 150;
+    try {
+      const cdn = ['https:/', 'esm.sh'].join('/');
+      const [THREE, C] = await Promise.all([
+        import(cdn + '/three@0.170.0'),
+        import(cdn + '/cannon-es@0.20.0')
+      ]);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
-    renderer.setSize(innerWidth, innerHeight);
-    renderer.xr.enabled = true;
-    document.body.prepend(renderer.domElement);
+      const H = .1, W = .05, T = .012, GAP = .045, MAX = 150;
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 3));
+      const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+      renderer.setPixelRatio(1);
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.xr.enabled = true;
+      document.body.prepend(renderer.domElement);
 
-    const world = new C.World({ gravity: new C.Vec3(0, -9.8, 0), allowSleep: true });
-    world.solver.iterations = 20;
-    world.defaultContactMaterial.friction = .5;
-    world.defaultContactMaterial.restitution = 0;
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera();
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 3));
 
-    const reticle = new THREE.Mesh(
-      new THREE.RingGeometry(.025, .032, 24).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xffd23f })
-    );
-    reticle.matrixAutoUpdate = false;
-    reticle.visible = false;
-    scene.add(reticle);
+      const world = new C.World({ gravity: new C.Vec3(0, -9.8, 0), allowSleep: true });
+      world.solver.iterations = 10;
+      world.defaultContactMaterial.friction = .5;
+      world.defaultContactMaterial.restitution = 0;
 
-    const geo = new THREE.BoxGeometry(W, H, T);
-    const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
+      const reticle = new THREE.Mesh(
+        new THREE.RingGeometry(.025, .032, 24).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: 0xffd23f })
+      );
+      reticle.matrixAutoUpdate = false;
+      reticle.visible = false;
+      scene.add(reticle);
 
-    const list = [];
-    let drawing = false, last = null, hitSource = null, view = null, depth = null;
+      const geo = new THREE.BoxGeometry(W, H, T);
+      const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
 
-    function add(p, dir) {
-      if (list.length >= MAX) return;
-      const yaw = Math.atan2(dir.x, dir.z);
+      const list = [];
+      let drawing = false, last = null, hitSource = null;
 
-      const floor = new C.Body({ mass: 0 });
-      floor.addShape(new C.Box(new C.Vec3(.04, .01, GAP / 2)));
-      floor.position.set(p.x, p.y - .01, p.z);
-      floor.quaternion.setFromEuler(0, yaw, 0);
+      function add(p, dir) {
+        if (list.length >= MAX) return;
+        const yaw = Math.atan2(dir.x, dir.z);
 
-      const body = new C.Body({
-        mass: .02,
-        shape: new C.Box(new C.Vec3(W / 2, H / 2, T / 2)),
-        sleepSpeedLimit: .03,
-        sleepTimeLimit: .3
-      });
-      body.position.set(p.x, p.y + H / 2 + .001, p.z);
-      body.quaternion.setFromEuler(0, yaw, 0);
-      body.sleep();
+        const floor = new C.Body({ mass: 0 });
+        floor.addShape(new C.Box(new C.Vec3(.04, .01, GAP / 2)));
+        floor.position.set(p.x, p.y - .01, p.z);
+        floor.quaternion.setFromEuler(0, yaw, 0);
 
-      const mesh = new THREE.Mesh(geo, mats[list.length % 4]);
-      mesh.position.copy(body.position);
-      mesh.quaternion.copy(body.quaternion);
-
-      world.addBody(floor);
-      world.addBody(body);
-      scene.add(mesh);
-      list.push({ body, floor, mesh, dir: dir.clone(), near: 0 });
-    }
-
-    function remove() {
-      const d = list.pop();
-      if (!d) return;
-      world.removeBody(d.body);
-      world.removeBody(d.floor);
-      scene.remove(d.mesh);
-    }
-
-    function push(d, sign) {
-      d.body.wakeUp();
-      const f = .0035 * sign;
-      const worldPoint = new C.Vec3(d.body.position.x, d.body.position.y + H * .35, d.body.position.z);
-      d.body.applyImpulse(new C.Vec3(d.dir.x * f, 0, d.dir.z * f), worldPoint);
-    }
-
-    function trace() {
-      if (!drawing || !reticle.visible) return;
-      const p = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
-      if (!last) { last = p; return; }
-      const dir = p.clone().sub(last).setY(0);
-      const dist = dir.length();
-      if (dist < GAP) return;
-      dir.normalize();
-      if (!list.length) add(last, dir);
-      add(p, dir);
-      last = p;
-    }
-
-    function touch() {
-      if (!depth || !view || drawing) return;
-      const inv = new THREE.Matrix4().fromArray(view.transform.inverse.matrix);
-      const proj = new THREE.Matrix4().fromArray(view.projectionMatrix);
-      const q = view.transform.orientation;
-      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w));
-
-      for (const d of list) {
-        if (d.body.quaternion.vmult(new C.Vec3(0, 1, 0)).y < .5) continue;
-        const up = d.body.quaternion.vmult(new C.Vec3(0, H * .25, 0));
-        const v = new THREE.Vector3(
-          d.body.position.x + up.x,
-          d.body.position.y + up.y,
-          d.body.position.z + up.z
-        ).applyMatrix4(inv);
-
-        const z = -v.z;
-        v.applyMatrix4(proj);
-        if (z < .15 || z > 1.5 || Math.abs(v.x) > .9 || Math.abs(v.y) > .9) {
-          d.near = 0;
-          continue;
-        }
-        let real = 0;
-        try {
-          real = depth.getDepthInMeters((v.x + 1) / 2, (1 - v.y) / 2);
-        } catch {
-          d.near = 0;
-          continue;
-        }
-        d.near = (real > 0 && Math.abs(real - z) < .03) ? d.near + 1 : 0;
-        if (d.near === 3) {
-          push(d, fwd.x * d.dir.x + fwd.z * d.dir.z < 0 ? -1 : 1);
-          d.near = 0;
-        }
-      }
-    }
-
-    let prev = 0;
-    function frame(time, xr) {
-      const dt = Math.min((time - prev) / 1000, .05);
-      prev = time;
-
-      if (xr) {
-        const ref = renderer.xr.getReferenceSpace();
-        if (ref) {
-          const hit = hitSource && xr.getHitTestResults(hitSource)[0];
-          const pose = hit && hit.getPose(ref);
-          reticle.visible = !!pose;
-          if (pose) reticle.matrix.fromArray(pose.transform.matrix);
-
-          view = xr.getViewerPose(ref)?.views[0] ?? null;
-          depth = null;
-          try {
-            if (view && xr.getDepthInformation) depth = xr.getDepthInformation(view);
-          } catch {}
-        }
-        trace();
-        touch();
-        world.step(1 / 120, dt, 8);
-        for (const d of list) {
-          d.mesh.position.copy(d.body.position);
-          d.mesh.quaternion.copy(d.body.quaternion);
-        }
-      }
-      renderer.render(scene, camera);
-    }
-
-    async function start() {
-      let step = '1';
-      try {
-        const session = await navigator.xr.requestSession('immersive-ar', {
-          requiredFeatures: ['local-floor', 'hit-test'],
-          optionalFeatures: ['dom-overlay', 'depth-sensing'],
-          domOverlay: { root: $('ui') },
-          depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] }
+        const body = new C.Body({
+          mass: .02,
+          shape: new C.Box(new C.Vec3(W / 2, H / 2, T / 2)),
+          sleepSpeedLimit: .03,
+          sleepTimeLimit: .3
         });
-        step = '2';
-        await renderer.xr.setSession(session);
-        document.body.classList.add('ar');
+        body.position.set(p.x, p.y + H / 2 + .001, p.z);
+        body.quaternion.setFromEuler(0, yaw, 0);
+        body.sleep();
 
-        step = '3';
-        const viewer = await session.requestReferenceSpace('viewer');
-        hitSource = await session.requestHitTestSource({ space: viewer });
+        const mesh = new THREE.Mesh(geo, mats[list.length % 4]);
+        mesh.position.copy(body.position);
+        mesh.quaternion.copy(body.quaternion);
 
-        session.addEventListener('selectstart', () => { drawing = true; last = null; });
-        session.addEventListener('selectend', () => { drawing = false; last = null; });
-        session.addEventListener('end', () => location.reload());
-
-        const hasDepth = session.enabledFeatures?.includes('depth-sensing');
-        say('画面を長押ししたまま、黄色い輪で床をなぞると並びます。' + (hasDepth ? '手や足で触ると倒れます。' : 'この端末は深度が使えないので「指で倒す」を使ってね。'));
-      } catch (e) {
-        say(`開始失敗 [ステップ${step}]: ${e.message}`);
+        world.addBody(floor);
+        world.addBody(body);
+        scene.add(mesh);
+        list.push({ body, floor, mesh, dir: dir.clone() });
       }
+
+      function remove() {
+        const d = list.pop();
+        if (!d) return;
+        world.removeBody(d.body);
+        world.removeBody(d.floor);
+        scene.remove(d.mesh);
+      }
+
+      function push(d, sign) {
+        d.body.wakeUp();
+        const f = .0035 * sign;
+        const worldPoint = new C.Vec3(d.body.position.x, d.body.position.y + H * .35, d.body.position.z);
+        d.body.applyImpulse(new C.Vec3(d.dir.x * f, 0, d.dir.z * f), worldPoint);
+      }
+
+      function trace() {
+        if (!drawing || !reticle.visible) return;
+        const p = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
+        if (!last) { last = p; return; }
+        const dir = p.clone().sub(last).setY(0);
+        const dist = dir.length();
+        if (dist < GAP) return;
+        dir.normalize();
+        if (!list.length) add(last, dir);
+        add(p, dir);
+        last = p;
+      }
+
+      let prev = 0;
+      function frame(time, xr) {
+        try {
+          const dt = Math.min((time - prev) / 1000, .05);
+          prev = time;
+
+          if (xr) {
+            const ref = renderer.xr.getReferenceSpace();
+            if (ref && hitSource) {
+              const results = xr.getHitTestResults(hitSource);
+              const pose = results[0]?.getPose(ref);
+              reticle.visible = !!pose;
+              if (pose) reticle.matrix.fromArray(pose.transform.matrix);
+            }
+            trace();
+            if (list.length > 0) {
+              world.step(1 / 60, dt, 3);
+              for (const d of list) {
+                d.mesh.position.copy(d.body.position);
+                d.mesh.quaternion.copy(d.body.quaternion);
+              }
+            }
+          }
+          renderer.render(scene, camera);
+        } catch (err) {
+          say('描画エラー: ' + err.message);
+        }
+      }
+
+      async function start() {
+        let step = '1';
+        try {
+          const session = await navigator.xr.requestSession('immersive-ar', {
+            requiredFeatures: ['local-floor', 'hit-test'],
+            optionalFeatures: ['dom-overlay'],
+            domOverlay: { root: $('ui') }
+          });
+          step = '2';
+          await renderer.xr.setSession(session);
+          document.body.classList.add('ar');
+
+          step = '3';
+          const viewer = await session.requestReferenceSpace('viewer');
+          hitSource = await session.requestHitTestSource({ space: viewer });
+
+          session.addEventListener('selectstart', () => { drawing = true; last = null; });
+          session.addEventListener('selectend', () => { drawing = false; last = null; });
+          session.addEventListener('end', () => location.reload());
+
+          say('黄色い輪が出たら、画面を長押しして床をなぞると並びます。「指で倒す」でスタート！');
+        } catch (e) {
+          say(`開始失敗 [ステップ${step}]: ${e.message}`);
+        }
+      }
+
+      $('bar').addEventListener('beforexrselect', e => e.preventDefault());
+      $('start').onclick = start;
+      $('push').onclick = () => list[0] && push(list[0], 1);
+      $('undo').onclick = remove;
+      $('clear').onclick = () => { while (list.length) remove(); last = null; };
+
+      renderer.setAnimationLoop(frame);
+      const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
+      $('start').disabled = !ok;
+      say(ok ? 'v8(軽量版): 明るい場所で、床や机を映して遊ぼう。' : 'このブラウザはARに未対応です。');
+    } catch (e) {
+      say('初期化エラー: ' + e.message);
     }
-
-    $('bar').addEventListener('beforexrselect', e => e.preventDefault());
-    $('start').onclick = start;
-    $('push').onclick = () => list[0] && push(list[0], 1);
-    $('undo').onclick = remove;
-    $('clear').onclick = () => { while (list.length) remove(); last = null; };
-
-    renderer.setAnimationLoop(frame);
-    const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
-    $('start').disabled = !ok;
-    say(ok ? 'v6: 明るい場所で、床や机を映して遊ぼう。' : 'このブラウザはARに未対応です。');
   </script>
 </body>
 </html>

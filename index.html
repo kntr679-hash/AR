@@ -127,7 +127,7 @@ try {
     if (!useOcc || !xr.getDepthInformation) return;
     const view = xr.getViewerPose(ref)?.views[0]; if (!view) return;
     let info = null; try { info = xr.getDepthInformation(view); } catch { return; }
-    const vp = xr.session.renderState.baseLayer?.getViewport(view);
+    const vp = getCam().viewport;
     if (!info?.data || !vp) return;
     if (!depthTex || depthTex.image.width !== info.width || depthTex.image.height !== info.height) {
       depthTex?.dispose();
@@ -136,7 +136,7 @@ try {
     depthTex.image.data.set(new Uint8Array(info.data));
     depthTex.needsUpdate = true;
     depthU.uTex.value = depthTex; depthU.uScale.value = info.rawValueToMeters;
-    depthU.uRes.value.set(vp.width, vp.height);
+    depthU.uRes.value.set(vp.z, vp.w);
     depthU.uUv.value.fromArray(info.normDepthBufferFromNormView.matrix); depthU.uOn.value = 1;
   }
 
@@ -199,6 +199,9 @@ try {
         requiredFeatures: ['local-floor', 'hit-test'], optionalFeatures: ['dom-overlay', 'depth-sensing'],
         domOverlay: { root: $('ui') }, depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha'] }
       });
+      // three.js 0.170はCPU深度だと毎フレーム例外を出して止まるので、three側には深度を見せない
+      const features = Array.from(session.enabledFeatures || []).filter(f => f !== 'depth-sensing');
+      Object.defineProperty(session, 'enabledFeatures', { value: features });
       await renderer.xr.setSession(session);
       document.body.classList.add('ar');
       hitSource = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
@@ -206,7 +209,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('なぞって並べて、ドミノをタップすると倒れます。');
+      say('v21: なぞって並べて、ドミノをタップすると倒れます。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -223,7 +226,7 @@ try {
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v20: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v21: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

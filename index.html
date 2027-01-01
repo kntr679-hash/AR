@@ -2,49 +2,419 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>v30 カメラ取得テスト</title>
-<style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;color:#fff;background:transparent}
-#log{background:#000c;padding:12px;border-radius:8px;white-space:pre-wrap}button{width:100%;padding:16px;font-size:18px;margin-top:12px}</style>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ARドミノ倒し</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#14323a;color:#fff;touch-action:none;user-select:none}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:calc(12px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom));pointer-events:none}
+#msg{margin:0;padding:10px 12px;background:#000a;border-radius:8px;line-height:1.5;font-size:13px}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}video{z-index:-2}canvas{z-index:-1}
+#bar{display:flex;gap:5px;pointer-events:auto}
+button{flex:1;padding:13px 2px;font-size:13px;font-weight:700;border:0;border-radius:8px;background:#ffd23f;color:#111}
+button:disabled{opacity:.5}
+.ar #start,#bar .g{display:none}.ar #bar .g{display:block}
+.unstable #stab{background:#ff5d5d;color:#fff}
+</style>
 </head>
 <body>
-<div id="ui"><div id="log">v30: ボタンを押してね</div><button id="go">テスト開始</button></div>
-<script>
-const log = t => document.getElementById('log').textContent += '\n' + t;
-document.getElementById('go').onclick = async () => {
-  try {
-    const session = await navigator.xr.requestSession('immersive-ar', {
-      requiredFeatures: ['camera-access', 'dom-overlay'],
-      domOverlay: { root: document.getElementById('ui') }
+<video id="cam" playsinline muted></video>
+<div id="ui">
+  <p id="msg">読み込み中…</p>
+  <div id="bar">
+    <button id="start" disabled>ARをはじめる</button>
+    <button class="g" id="stab">安定</button>
+    <button class="g" id="mode">いま:並べる</button>
+    <button class="g" id="up">起こす</button>
+    <button class="g" id="ball">ボール</button>
+    <button class="g" id="undo">1個消す</button>
+    <button class="g" id="clear">全消去</button>
+  </div>
+</div>
+<script type="module">
+const $ = id => document.getElementById(id), say = t => $('msg').textContent = t;
+try {
+  const cdn = 'https://cdn.jsdelivr.net/npm/';
+  const [THREE, C] = await Promise.all([import(cdn + 'three@0.170.0/build/three.module.js'), import(cdn + 'cannon-es@0.20.0/dist/cannon-es.js')]);
+  const H = .09, W = .045, T = .01, GAP = .04, MAX = 150;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+  renderer.setPixelRatio(1); renderer.setSize(innerWidth, innerHeight); renderer.xr.enabled = true;
+  document.body.prepend(renderer.domElement);
+
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 3));
+
+  const world = new C.World({ gravity: new C.Vec3(0, -9.8, 0), allowSleep: true });
+  world.solver.iterations = 15;
+  world.defaultContactMaterial.friction = .6; world.defaultContactMaterial.restitution = 0;
+  const domMat = new C.Material(), floorMat = new C.Material();
+  world.addContactMaterial(new C.ContactMaterial(domMat, domMat, { friction: .15, restitution: 0 }));
+  world.addContactMaterial(new C.ContactMaterial(domMat, floorMat, { friction: .8, restitution: 0 }));
+  // 一番低い段の高さに、どこまでも続く床を置く(バックルーム防止)
+  let floorY = -1.2;
+  const ground = new C.Body({ mass: 0, shape: new C.Plane(), material: floorMat });
+  ground.quaternion.setFromEuler(-Math.PI / 2, 0, 0); ground.position.y = floorY; world.addBody(ground);
+  function updateGround() {
+    ground.position.y = list.length ? Math.min(...list.map(d => d.floor.position.y)) + .008 : floorY;
+    ground.aabbNeedsUpdate = true;
+  }
+  let awakeUntil = 0;
+
+  const reticle = new THREE.Mesh(new THREE.RingGeometry(.02, .028, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd23f }));
+  reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
+
+  const geo = new THREE.BoxGeometry(W, H, T);
+  const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
+
+  const list = [];
+  let hitSource = null, transientHit = null, activeInput = null, mode = null, lastPos = null;
+  let stable = true;
+
+  function add(p, dir) {
+    if (list.length >= MAX) return;
+    // すでにある所には重ねて置かない(重なると弾け飛ぶ)
+    if (list.some(d => Math.hypot(d.body.position.x - p.x, d.body.position.z - p.z) < .03 && Math.abs(d.floor.position.y - p.y) < .06)) return;
+    const yaw = Math.atan2(dir.x, dir.z);
+    const floor = new C.Body({ mass: 0, material: floorMat, shape: new C.Box(new C.Vec3(.035, .01, GAP / 2)) });
+    floor.position.set(p.x, p.y - .01, p.z); floor.quaternion.setFromEuler(0, yaw, 0);
+
+    const body = new C.Body({
+      mass: .025, material: domMat, shape: new C.Box(new C.Vec3(W / 2, H / 2, T / 2)),
+      linearDamping: .01, angularDamping: stable ? .02 : 0, sleepSpeedLimit: stable ? .03 : .01, sleepTimeLimit: .5
     });
-    log('① カメラ機能つきのAR開始: OK');
-    const gl = document.createElement('canvas').getContext('webgl2', { xrCompatible: true });
-    await gl.makeXRCompatible();
-    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
-    const ref = await session.requestReferenceSpace('local');
-    const binding = new XRWebGLBinding(session, gl);
-    let frames = 0, done = false;
-    const status = document.createElement('div');
-    document.getElementById('log').after(status);
-    const finish = t => { done = true; log(t); };
-    const loop = (t, frame) => {
-      session.requestAnimationFrame(loop); // 最後まで更新を止めない
-      gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
-      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-      frames++;
-      if (frames % 15 === 0) status.textContent = '動作中 ' + frames;
-      if (done) return;
-      try {
-        const view = frame.getViewerPose(ref)?.views[0];
-        if (view?.camera) {
-          const tex = binding.getCameraImage(view.camera);
-          finish(tex ? '② 映像の取得: OK ' + view.camera.width + '×' + view.camera.height : '② 映像が空でした');
-        } else if (frames > 300) finish(view ? '② 映像が来ません(view.cameraなし)' : '② 位置が認識できません');
-      } catch (e) { finish('② 映像の取得エラー: ' + e.message); }
+    body.position.set(p.x, p.y + H / 2 + .0005, p.z);
+    body.quaternion.setFromEuler(0, yaw, 0);
+    body.sleep();
+
+    const mesh = new THREE.Mesh(geo, mats[list.length % 4]);
+    mesh.position.copy(body.position); mesh.quaternion.copy(body.quaternion);
+    world.addBody(floor); world.addBody(body); scene.add(mesh);
+    list.push({ body, floor, mesh, dir: dir.clone(), kicked: 0, home: body.position.clone(), rot: body.quaternion.clone() });
+    updateGround();
+  }
+
+  function remove() {
+    const d = list.pop(); if (!d) return;
+    world.removeBody(d.body); world.removeBody(d.floor); scene.remove(d.mesh); updateGround();
+  }
+
+  function kick(d, vec) {
+    const now = performance.now();
+    if (now - d.kicked < 500) return; // 毎フレーム押し続けない
+    d.kicked = now;
+    wakeAll();
+    const dir = vec.lengthSq() > .01 ? vec : d.dir, f = .005;
+    // 2番目の引数は「重心から見た位置」
+    d.body.applyImpulse(new C.Vec3(dir.x * f, 0, dir.z * f), new C.Vec3(0, H * .35, 0));
+  }
+
+  function wakeAll() {
+    for (const o of list) { o.body.allowSleep = false; o.body.wakeUp(); }
+    awakeUntil = performance.now() + 8000;
+  }
+
+  const balls = [], ballGeo = new THREE.SphereGeometry(.025, 16, 12), ballMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  function removeBall() { const b = balls.shift(); if (b) { world.removeBody(b.body); scene.remove(b.mesh); } }
+  function throwBall() {
+    if (balls.length >= 5) removeBall();
+    const cam = getCam(), pos = cam.getWorldPosition(new THREE.Vector3());
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.getWorldQuaternion(new THREE.Quaternion()));
+    pos.addScaledVector(dir, .12);
+    const body = new C.Body({ mass: .06, material: domMat, shape: new C.Sphere(.025), linearDamping: .1, angularDamping: .3 });
+    body.position.set(pos.x, pos.y, pos.z);
+    body.velocity.set(dir.x * 1.6, dir.y * 1.6 + .4, dir.z * 1.6);
+    const mesh = new THREE.Mesh(ballGeo, ballMat); mesh.position.copy(pos);
+    world.addBody(body); scene.add(mesh); balls.push({ body, mesh });
+    wakeAll();
+  }
+
+  // 深度で、本物の足や物がドミノに触れたか調べる
+  function touchReal(xr, ref) {
+    if (activeInput || !xr.getDepthInformation) return;
+    const view = xr.getViewerPose(ref)?.views[0]; if (!view) return;
+    let info = null; try { info = xr.getDepthInformation(view); } catch { return; }
+    if (!info) return;
+    const inv = new THREE.Matrix4().fromArray(view.transform.inverse.matrix);
+    const proj = new THREE.Matrix4().fromArray(view.projectionMatrix);
+    for (const d of list) {
+      if (d.body.quaternion.vmult(new C.Vec3(0, 1, 0)).y < .7) continue; // 倒れたものは無視
+      const up = d.body.quaternion.vmult(new C.Vec3(0, H * .25, 0));
+      const v = new THREE.Vector3().copy(d.body.position).add(up).applyMatrix4(inv);
+      const z = -v.z; v.applyMatrix4(proj);
+      if (z < .25 || z > 1.5 || Math.abs(v.x) > .9 || Math.abs(v.y) > .9) { d.hits = 0; continue; }
+      const real = info.getDepthInMeters((v.x + 1) / 2, (1 - v.y) / 2);
+      if (real > z + .035) { d.clear = true; d.hits = 0; continue; } // 周りに何もない
+      d.hits = d.clear && real > z - .05 && real < z + .025 ? (d.hits || 0) + 1 : 0;
+      if (d.hits >= 3) { d.clear = false; d.hits = 0; kick(d, getFwd()); }
+    }
+  }
+
+  // ---- 手の認識(カメラ映像+MediaPipe)。手の所だけドミノを隠し、指先で倒す ----
+  let detector = null;
+  const hand = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ colorWrite: false }), 320);
+  hand.renderOrder = -1; hand.frustumCulled = false; hand.count = 0; scene.add(hand);
+  const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17],[0,9],[0,13],[1,5]];
+
+  async function loadHands() {
+    try {
+      const base = cdn + '@mediapipe/tasks-vision@0.10.14';
+      const mp = await import(base + '/vision_bundle.mjs');
+      const files = await mp.FilesetResolver.forVisionTasks(base + '/wasm');
+      detector = await mp.HandLandmarker.createFromOptions(files, {
+        baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
+        runningMode: 'VIDEO', numHands: 2
+      });
+      say('v31: 手の認識の準備OK！');
+    } catch (e) { say('手の認識を読み込めません: ' + e.message); }
+  }
+
+  // ---- ボールが本物の壁・机・段にめり込まないように、深度で跳ね返す ----
+  function collideBalls(xr, ref) {
+    const view = xr.getViewerPose(ref)?.views[0];
+    if (!balls.length || !view || !xr.getDepthInformation) return;
+    let info = null; try { info = xr.getDepthInformation(view); } catch { return; }
+    if (!info) return;
+    const inv = new THREE.Matrix4().fromArray(view.transform.inverse.matrix), proj = new THREE.Matrix4().fromArray(view.projectionMatrix);
+    const P = view.projectionMatrix, world4 = new THREE.Matrix4().fromArray(view.transform.matrix);
+    const surf = (x, y) => {
+      const z = info.getDepthInMeters(Math.min(.99, Math.max(0, (x + 1) / 2)), Math.min(.99, Math.max(0, (1 - y) / 2)));
+      return z > 0 ? new THREE.Vector3((x + P[8]) * z / P[0], (y + P[9]) * z / P[5], -z) : null;
     };
-    session.requestAnimationFrame(loop);
-  } catch (e) { log('失敗: ' + e.name + ' / ' + e.message); }
-};
+    for (const b of balls) {
+      const v = new THREE.Vector3().copy(b.body.position).applyMatrix4(inv), z = -v.z;
+      v.applyMatrix4(proj);
+      if (z < .2 || Math.abs(v.x) > .95 || Math.abs(v.y) > .95) continue;
+      const a = surf(v.x, v.y); if (!a) continue;
+      const over = z + .02 + a.z; // a.z は負の値
+      if (over < .04) { if (over < 0) b.front = true; continue; }
+      if (!b.front || over > .3) continue;
+      // 床の近くは物理の床に任せる(深度のブレで暴れないように)
+      const p = a.applyMatrix4(world4);
+      if (p.y < ground.position.y + .05) continue;
+      // 壁や物に当たったら、手前に戻して弱く跳ね返すだけ
+      const back = getCam().getWorldPosition(new THREE.Vector3()).sub(p).normalize().multiplyScalar(.04).add(p);
+      b.body.position.set(back.x, back.y, back.z);
+      b.body.velocity.scale(-.2, b.body.velocity);
+      b.body.angularVelocity.setZero();
+      b.front = false;
+    }
+  }
+
+  // ---- AR中のカメラ画像 → 手の3D座標 → 物理 ----
+  let handMode = false, binding = null, rbo = null, fbRead, fbDraw, lastDetect = 0, noCam = 0;
+  const TIPS = [4, 8, 12, 16, 20];
+  const fingers = TIPS.map(() => {
+    const b = new C.Body({ mass: 0, type: C.Body.KINEMATIC, material: domMat, shape: new C.Sphere(.012) });
+    b.position.set(0, -50, 0); world.addBody(b); return b;
+  });
+  function hideFingers() { for (const f of fingers) { f.position.set(0, -50, 0); f.velocity.setZero(); } }
+
+  function standUp() {
+    for (const d of list) {
+      d.body.position.copy(d.home); d.body.quaternion.copy(d.rot);
+      d.body.velocity.setZero(); d.body.angularVelocity.setZero();
+      d.body.allowSleep = true; d.body.sleep();
+      d.mesh.position.copy(d.home); d.mesh.quaternion.copy(d.rot);
+    }
+    while (balls.length) removeBall();
+  }
+
+  function grab(view) {
+    const gl = renderer.getContext();
+    binding ||= new XRWebGLBinding(renderer.xr.getSession(), gl);
+    const rt = renderer.getRenderTarget(), w = view.camera.width, h = view.camera.height;
+    const cw = 288, ch = Math.round(cw * h / w);
+    const tex = binding.getCameraImage(view.camera);
+    if (!rbo) {
+      rbo = gl.createRenderbuffer(); fbRead = gl.createFramebuffer(); fbDraw = gl.createFramebuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rbo); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, cw, ch);
+    }
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbRead);
+    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fbDraw);
+    gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rbo);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, cw, ch, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbDraw);
+    const px = new Uint8Array(cw * ch * 4), img = new ImageData(cw, ch);
+    gl.readPixels(0, 0, cw, ch, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    for (let y = 0; y < ch; y++) img.data.set(px.subarray((ch - 1 - y) * cw * 4, (ch - y) * cw * 4), y * cw * 4);
+    renderer.resetState(); renderer.setRenderTarget(rt);
+    return img;
+  }
+
+  function trackHands(xr, ref, time) {
+    if (!detector || time - lastDetect < 100) return;
+    const view = xr.getViewerPose(ref)?.views[0]; if (!view) return;
+    if (!view.camera) { if (++noCam === 60) say('カメラ画像が来ません。URLの最後に ?nodepth を付けて試してね'); return; }
+    lastDetect = time;
+    const res = detector.detectForVideo(grab(view), time);
+    const lm = res.landmarks[0], w = res.worldLandmarks[0];
+    if (!lm) { hand.count = 0; hideFingers(); return; }
+    const P = view.projectionMatrix, toWorld = new THREE.Matrix4().fromArray(view.transform.matrix);
+    const ndc = lm.map(l => ({ x: l.x * 2 - 1, y: 1 - l.y * 2 }));
+    // 手の立体形状(m)と画面上の大きさを比べて距離を出す
+    const Z = [[0, 9], [0, 5], [5, 17]].map(([a, b]) => Math.hypot(w[a].x - w[b].x, w[a].y - w[b].y) /
+      Math.max(.001, Math.hypot((ndc[a].x - ndc[b].x) / P[0], (ndc[a].y - ndc[b].y) / P[5]))).sort((a, b) => a - b)[1];
+    const mid = w.reduce((t, p) => t + p.z, 0) / w.length;
+    const pos = ndc.map((p, i) => {
+      const z = THREE.MathUtils.clamp(Z + w[i].z - mid, .08, 1.5);
+      return new THREE.Vector3((p.x + P[8]) * z / P[0], (p.y + P[9]) * z / P[5], -z).applyMatrix4(toWorld);
+    });
+    // 手の所だけドミノを隠す
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), size = new THREE.Vector3(.01, .01, .01);
+    let n = 0;
+    for (const [a, b] of BONES) for (let i = 0; i <= 5 && n < 320; i++)
+      hand.setMatrixAt(n++, m.compose(pos[a].clone().lerp(pos[b], i / 5), q, size));
+    hand.count = n; hand.instanceMatrix.needsUpdate = true;
+    if (!handMode) { hideFingers(); return; }
+    TIPS.forEach((t, i) => {
+      const f = fingers[i], p = pos[t];
+      const dx = p.x - f.position.x, dy = p.y - f.position.y, dz = p.z - f.position.z, len = Math.hypot(dx, dy, dz);
+      if (len > .25) { f.position.set(p.x, p.y, p.z); f.velocity.setZero(); }
+      else f.velocity.set(dx * 10, dy * 10, dz * 10);
+      for (const d of list) {
+        const gap = Math.hypot(d.body.position.x - p.x, d.body.position.y - p.y, d.body.position.z - p.z);
+        if (gap < .1 && performance.now() > awakeUntil - 6000) wakeAll();
+        // 距離の推定がズレても反応するように、近ければ軽く押す
+        if (gap < .045 && d.body.quaternion.vmult(new C.Vec3(0, 1, 0)).y > .7) {
+          const dir = new THREE.Vector3(dx, 0, dz);
+          kick(d, dir.length() > .01 ? dir.normalize() : getFwd());
+        }
+      }
+    });
+  }
+
+  function getCam() { const c = renderer.xr.getCamera(); return c.cameras?.[0] || c; }
+  function getFwd() {
+    const v = new THREE.Vector3(0, 0, -1).applyQuaternion(getCam().getWorldQuaternion(new THREE.Quaternion())).setY(0);
+    return v.lengthSq() > .001 ? v.normalize() : new THREE.Vector3(0, 0, -1);
+  }
+
+  function findHit2D(ax, ay) {
+    const cam = getCam(), v = new THREE.Vector3();
+    let best = null, minD = .15;
+    for (const d of list) {
+      v.set(d.body.position.x, d.body.position.y + H * .2, d.body.position.z).project(cam);
+      if (v.z < -1 || v.z > 1) continue;
+      const dist = Math.hypot(v.x - ax, v.y + ay);
+      if (dist < minD) { minD = dist; best = d; }
+    }
+    return best;
+  }
+
+  function depthPoint(xr, ref, ax, ay) {
+    const view = xr.getViewerPose(ref)?.views[0];
+    if (!view || !xr.getDepthInformation) return null;
+    try {
+      const z = xr.getDepthInformation(view)?.getDepthInMeters((ax + 1) / 2, (ay + 1) / 2);
+      if (!(z > .2 && z < 2.5)) return null;
+      const inv = new THREE.Matrix4().fromArray(view.projectionMatrix).invert();
+      const v = new THREE.Vector3(ax, -ay, .5).applyMatrix4(inv);
+      return v.multiplyScalar(z / -v.z).applyMatrix4(new THREE.Matrix4().fromArray(view.transform.matrix));
+    } catch { return null; }
+  }
+
+  function processXR(xr, ref) {
+    if (!activeInput) return;
+    const [ax = 0, ay = 0] = activeInput.gamepad?.axes || [];
+    const hit = mode === 'draw' ? null : findHit2D(ax, ay);
+    if (!mode) mode = hit ? 'kick' : 'draw';
+    if (handMode && mode === 'draw') return;
+    if (mode === 'kick') { if (hit) kick(hit, getFwd()); return; }
+    if (!transientHit) return;
+    const pose = xr.getHitTestResultsForTransientInput(transientHit)[0]?.results[0]?.getPose(ref);
+    if (!pose) return;
+    const m = pose.transform.matrix;
+    let p = new THREE.Vector3(m[12], m[13], m[14]);
+    // 平面の推定が机の外まで伸びていたら、深度で測った低いほうを使う
+    const real = depthPoint(xr, ref, ax, ay);
+    if (real && real.y < p.y - .06) p = real;
+    if (p.distanceTo(getCam().position) > 2.5) return;
+    if (!lastPos) { lastPos = p; return; }
+    const diff = p.clone().sub(lastPos), flatD = Math.hypot(diff.x, diff.z);
+    if (flatD < GAP) return;
+    if (flatD > .25) { lastPos = p; return; }
+    if (Math.abs(diff.y) > .02) { add(p, new THREE.Vector3(diff.x, 0, diff.z).normalize()); lastPos = p; return; }
+    const dir = new THREE.Vector3(diff.x, 0, diff.z).normalize(), steps = Math.min(Math.floor(flatD / GAP), 3);
+    let pos = lastPos;
+    for (let i = 1; i <= steps; i++) {
+      pos = lastPos.clone().lerp(p, (GAP * i) / flatD);
+      if (!list.length) add(lastPos, dir);
+      add(pos, dir);
+    }
+    lastPos = pos; // 置いた場所から続ける
+  }
+
+  let prev = 0;
+  renderer.setAnimationLoop((time, xr) => {
+    try {
+      const dt = Math.min((time - prev) / 1000, .05); prev = time;
+      if (xr) {
+        const ref = renderer.xr.getReferenceSpace();
+        if (ref) {
+          if (hitSource) {
+            const pose = xr.getHitTestResults(hitSource)[0]?.getPose(ref);
+            reticle.visible = !!pose;
+            if (pose) reticle.matrix.fromArray(pose.transform.matrix);
+            if (pose && !list.length) { floorY = reticle.matrix.elements[13]; updateGround(); }
+          }
+          processXR(xr, ref);
+          touchReal(xr, ref);
+          try { trackHands(xr, ref, time); } catch (e) { say('手の認識エラー: ' + e.message); detector = null; hand.count = 0; hideFingers(); renderer.resetState(); }
+        }
+        if (list.length || balls.length) {
+          if (awakeUntil && performance.now() > awakeUntil) { awakeUntil = 0; for (const d of list) d.body.allowSleep = true; }
+          world.step(1 / 120, dt, 6);
+          collideBalls(xr, ref);
+          for (const b of balls) { b.mesh.position.copy(b.body.position); b.mesh.quaternion.copy(b.body.quaternion); }
+          for (const d of list) {
+            if (d.body.position.y < d.floor.position.y - 1) d.body.sleep(); // 落ちたら計算を止める
+            d.mesh.position.copy(d.body.position); d.mesh.quaternion.copy(d.body.quaternion);
+          }
+        }
+      }
+      renderer.render(scene, camera);
+    } catch (e) { say('エラー: ' + e.message); }
+  });
+
+  $('bar').addEventListener('beforexrselect', e => e.preventDefault());
+  $('start').onclick = async () => {
+    try {
+      const session = await navigator.xr.requestSession('immersive-ar', {
+        requiredFeatures: ['local-floor', 'hit-test'], optionalFeatures: ['dom-overlay', 'camera-access', ...(location.search.includes('nodepth') ? [] : ['depth-sensing'])],
+        domOverlay: { root: $('ui') }, depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] }
+      });
+      // three.js 0.170はCPU深度だと毎フレーム例外を出して止まるので、three側には深度を見せない
+      const features = Array.from(session.enabledFeatures || []).filter(f => f !== 'depth-sensing');
+      Object.defineProperty(session, 'enabledFeatures', { value: features });
+      await renderer.xr.setSession(session);
+      loadHands();
+      document.body.classList.add('ar');
+      hitSource = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
+      transientHit = await session.requestHitTestSourceForTransientInput({ profile: 'generic-touchscreen' });
+      session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
+      session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
+      session.addEventListener('end', () => location.reload());
+      say('v31 並べるモード: 床をなぞって並べてね。');
+    } catch (e) { say('開始失敗: ' + e.message); }
+  };
+  $('stab').onclick = () => {
+    stable = !stable; document.body.classList.toggle('unstable', !stable);
+    $('stab').textContent = stable ? '安定' : '不安定';
+    say('次に置くドミノから' + (stable ? '安定モードです。' : '不安定モードです。'));
+  };
+  $('ball').onclick = throwBall;
+  $('up').onclick = standUp;
+  $('mode').onclick = () => {
+    handMode = !handMode; if (!handMode) hideFingers();
+    $('mode').textContent = handMode ? 'いま:触る' : 'いま:並べる';
+  };
+
+  const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
+  $('start').disabled = !ok;
+  say(ok ? 'v31: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+} catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>
 </html>

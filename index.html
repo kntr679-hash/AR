@@ -171,7 +171,7 @@ try {
         baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
         runningMode: 'VIDEO', numHands: 1
       });
-      say('v38: 手の認識の準備OK！');
+      say('v39: 手の認識の準備OK！');
     } catch (e) { say('手の認識を読み込めません: ' + e.message); }
   }
 
@@ -261,7 +261,7 @@ try {
   }
 
   function trackHands(xr, ref, time) {
-    if (!detector || time - lastDetect < 100) return;
+    if (!detector || scanning || time - lastDetect < 100) return;
     const view = xr.getViewerPose(ref)?.views[0]; if (!view) return;
     if (!view.camera) { if (++noCam === 60) say('カメラ画像が来ません。URLの最後に ?nodepth を付けて試してね'); return; }
     lastDetect = time;
@@ -366,10 +366,14 @@ try {
       $('dl').hidden = true;
       say('AIで計算中…(' + (gpu ? 'GPU' : 'CPU: 少し固まるかも') + ') スマホはそのまま');
       await new Promise(r => setTimeout(r, 100));
+      // AIに入れる画像を小さくして、メモリを節約する
+      const ip = depthAI.processor.image_processor ?? depthAI.processor;
+      ip.size = { width: 252, height: 252 };
       const t0 = performance.now();
       const out = (await depthAI(new tf.RawImage(img.data, img.width, img.height, 4).rgb())).predicted_depth;
       const sec = ((performance.now() - t0) / 1000).toFixed(1);
       const [h, w] = out.dims.slice(-2);
+      await depthAI.dispose(); depthAI = null; // 使い終わったらすぐ片付ける
       const rel = (u, v) => out.data[Math.min(h - 1, v * h | 0) * w + Math.min(w - 1, u * w | 0)];
       // AIの値は相対値なので、ARで測れる距離に合わせる (1/距離 = a×値 + b)
       let pts = known.map(k => [rel(k.u, k.v), 1 / k.z]), a = 0, b = 0;
@@ -382,8 +386,8 @@ try {
       }
       if (!(a > 0)) throw new Error('距離合わせに失敗。床と段差を一緒に映してね');
       const P = view.P, cells = new Map(), verts = [];
-      for (let y = 0; y < 90; y++) for (let x = 0; x < 45; x++) {
-        const u = (x + .5) / 45, v = (y + .5) / 90, z = 1 / (a * rel(u, v) + b);
+      for (let y = 0; y < 60; y++) for (let x = 0; x < 30; x++) {
+        const u = (x + .5) / 30, v = (y + .5) / 60, z = 1 / (a * rel(u, v) + b);
         if (!(z > .15 && z < 2.5)) continue;
         const p = new THREE.Vector3((u * 2 - 1 + P[8]) * z / P[0], (1 - v * 2 + P[9]) * z / P[5], -z).applyMatrix4(view.world);
         (cells.get(key(p)) || cells.set(key(p), []).get(key(p))).push(p.y);
@@ -392,8 +396,8 @@ try {
       heights.clear();
       for (const [k, ys] of cells) heights.set(k, ys.sort((m, n) => m - n)[ys.length >> 1]);
       if (dots) { scene.remove(dots); dots.geometry.dispose(); }
-      dots = new THREE.Points(new THREE.BufferGeometry().setFromPoints(verts), new THREE.PointsMaterial({ color: 0x00ffcc, size: .006 }));
-      scene.add(dots); setTimeout(() => dots.visible = false, 6000);
+      dots = new THREE.Points(new THREE.BufferGeometry().setFromPoints(verts), new THREE.PointsMaterial({ color: 0x00ffcc, size: .004 }));
+      scene.add(dots); setTimeout(() => dots.visible = false, 8000);
       say('スキャン完了！ AIの計算 ' + sec + '秒。水色の点が床や段に重なっているか見てね。');
     } catch (e) { say('スキャン失敗: ' + e.message); $('dl').hidden = true; }
     scanning = false;
@@ -539,7 +543,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v38 並べるモード: 床をなぞって並べてね。');
+      say('v39 並べるモード: 床をなぞって並べてね。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -557,7 +561,7 @@ try {
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v38億ww: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v39: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

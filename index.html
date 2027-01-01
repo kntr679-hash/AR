@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>v29 カメラ取得テスト</title>
+<title>v30 カメラ取得テスト</title>
 <style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;color:#fff;background:transparent}
 #log{background:#000c;padding:12px;border-radius:8px;white-space:pre-wrap}button{width:100%;padding:16px;font-size:18px;margin-top:12px}</style>
 </head>
 <body>
-<div id="ui"><div id="log">v29: ボタンを押してね</div><button id="go">テスト開始</button></div>
+<div id="ui"><div id="log">v30: ボタンを押してね</div><button id="go">テスト開始</button></div>
 <script>
 const log = t => document.getElementById('log').textContent += '\n' + t;
 document.getElementById('go').onclick = async () => {
@@ -23,19 +23,24 @@ document.getElementById('go').onclick = async () => {
     session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
     const ref = await session.requestReferenceSpace('local');
     const binding = new XRWebGLBinding(session, gl);
-    let frames = 0;
+    let frames = 0, done = false;
+    const status = document.createElement('div');
+    document.getElementById('log').after(status);
+    const finish = t => { done = true; log(t); };
     const loop = (t, frame) => {
-      const view = frame.getViewerPose(ref)?.views[0];
-      if (view) frames++;
-      if (view?.camera) {
-        try {
+      session.requestAnimationFrame(loop); // 最後まで更新を止めない
+      gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      frames++;
+      if (frames % 15 === 0) status.textContent = '動作中 ' + frames;
+      if (done) return;
+      try {
+        const view = frame.getViewerPose(ref)?.views[0];
+        if (view?.camera) {
           const tex = binding.getCameraImage(view.camera);
-          log(tex ? '② 映像の取得: OK ' + view.camera.width + '×' + view.camera.height : '② 映像が空でした');
-        } catch (e) { log('② 映像の取得エラー: ' + e.message); }
-        return;
-      }
-      if (frames > 120) { log('② 120フレーム待っても映像が来ません'); return; }
-      session.requestAnimationFrame(loop);
+          finish(tex ? '② 映像の取得: OK ' + view.camera.width + '×' + view.camera.height : '② 映像が空でした');
+        } else if (frames > 300) finish(view ? '② 映像が来ません(view.cameraなし)' : '② 位置が認識できません');
+      } catch (e) { finish('② 映像の取得エラー: ' + e.message); }
     };
     session.requestAnimationFrame(loop);
   } catch (e) { log('失敗: ' + e.name + ' / ' + e.message); }

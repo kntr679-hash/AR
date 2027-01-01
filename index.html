@@ -164,7 +164,7 @@ try {
         baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
         runningMode: 'VIDEO', numHands: 2
       });
-      say('v31: 手の認識の準備OK！');
+      say('v32: 手の認識の準備OK！');
     } catch (e) { say('手の認識を読み込めません: ' + e.message); }
   }
 
@@ -203,11 +203,20 @@ try {
   // ---- AR中のカメラ画像 → 手の3D座標 → 物理 ----
   let handMode = false, binding = null, rbo = null, fbRead, fbDraw, lastDetect = 0, noCam = 0;
   const TIPS = [4, 8, 12, 16, 20];
-  const fingers = TIPS.map(() => {
-    const b = new C.Body({ mass: 0, type: C.Body.KINEMATIC, material: domMat, shape: new C.Sphere(.012) });
+  const fingers = Array.from({ length: 21 }, () => {
+    const b = new C.Body({ mass: 0, type: C.Body.KINEMATIC, material: domMat, shape: new C.Sphere(.011) });
     b.position.set(0, -50, 0); world.addBody(b); return b;
   });
-  function hideFingers() { for (const f of fingers) { f.position.set(0, -50, 0); f.velocity.setZero(); } }
+  let held = null, holdAt = new C.Vec3();
+  function release() { if (held) { held.body.collisionResponse = true; held = null; } }
+  function carry() {
+    if (performance.now() - lastDetect > 200) for (const f of fingers) f.velocity.setZero(); // 認識が遅れた時に行き過ぎない
+    if (!held) return;
+    const b = held.body; b.wakeUp();
+    b.velocity.set((holdAt.x - b.position.x) * 10, (holdAt.y - b.position.y) * 10, (holdAt.z - b.position.z) * 10);
+    b.quaternion.copy(held.rot); b.angularVelocity.setZero();
+  }
+  function hideFingers() { release(); for (const f of fingers) { f.position.set(0, -50, 0); f.velocity.setZero(); } }
 
   function standUp() {
     for (const d of list) {
@@ -261,6 +270,18 @@ try {
       const z = THREE.MathUtils.clamp(Z + w[i].z - mid, .08, 1.5);
       return new THREE.Vector3((p.x + P[8]) * z / P[0], (p.y + P[9]) * z / P[5], -z).applyMatrix4(toWorld);
     });
+    // 画面上で指先がドミノに重なっていたら、奥行きのズレを合わせる
+    const cam = new THREE.Vector3().setFromMatrixPosition(toWorld);
+    let best = .025, scale = 1;
+    for (const t of TIPS) {
+      const u = pos[t].clone().sub(cam), dist = u.length(); u.divideScalar(dist);
+      for (const d of list) {
+        const rel = new THREE.Vector3().copy(d.body.position).sub(cam), along = rel.dot(u);
+        const off = rel.addScaledVector(u, -along).length();
+        if (off < best && Math.abs(along - dist) < .18) { best = off; scale = along / dist; }
+      }
+    }
+    pos.forEach(p => p.sub(cam).multiplyScalar(scale).add(cam));
     // 手の所だけドミノを隠す
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), size = new THREE.Vector3(.01, .01, .01);
     let n = 0;
@@ -268,21 +289,25 @@ try {
       hand.setMatrixAt(n++, m.compose(pos[a].clone().lerp(pos[b], i / 5), q, size));
     hand.count = n; hand.instanceMatrix.needsUpdate = true;
     if (!handMode) { hideFingers(); return; }
-    TIPS.forEach((t, i) => {
-      const f = fingers[i], p = pos[t];
-      const dx = p.x - f.position.x, dy = p.y - f.position.y, dz = p.z - f.position.z, len = Math.hypot(dx, dy, dz);
+    let near = false;
+    fingers.forEach((f, i) => {
+      const p = pos[i];
+      let dx = p.x - f.position.x, dy = p.y - f.position.y, dz = p.z - f.position.z;
+      const len = Math.hypot(dx, dy, dz);
       if (len > .25) { f.position.set(p.x, p.y, p.z); f.velocity.setZero(); }
-      else f.velocity.set(dx * 10, dy * 10, dz * 10);
-      for (const d of list) {
-        const gap = Math.hypot(d.body.position.x - p.x, d.body.position.y - p.y, d.body.position.z - p.z);
-        if (gap < .1 && performance.now() > awakeUntil - 6000) wakeAll();
-        // 距離の推定がズレても反応するように、近ければ軽く押す
-        if (gap < .045 && d.body.quaternion.vmult(new C.Vec3(0, 1, 0)).y > .7) {
-          const dir = new THREE.Vector3(dx, 0, dz);
-          kick(d, dir.length() > .01 ? dir.normalize() : getFwd());
-        }
-      }
+      else { const k = Math.min(10, 1.2 / Math.max(len, .001)); f.velocity.set(dx * k, dy * k, dz * k); } // 速く動かすほど強く当たる
+      near ||= list.some(d => d.body.position.distanceTo(f.position) < .12);
     });
+    if (near && performance.now() > awakeUntil - 6000) wakeAll();
+    // 親指と人差し指でつまむ。離すと、その勢いで投げる
+    const pinch = Math.hypot(w[4].x - w[8].x, w[4].y - w[8].y, w[4].z - w[8].z);
+    const mid2 = pos[4].clone().lerp(pos[8], .5);
+    holdAt.set(mid2.x, mid2.y, mid2.z);
+    if (held && (pinch > .045 || !list.includes(held))) release();
+    else if (!held && pinch < .025) {
+      held = list.find(d => d.body.position.distanceTo(holdAt) < .065) || null;
+      if (held) { held.body.collisionResponse = false; wakeAll(); }
+    }
   }
 
   function getCam() { const c = renderer.xr.getCamera(); return c.cameras?.[0] || c; }
@@ -365,6 +390,7 @@ try {
         }
         if (list.length || balls.length) {
           if (awakeUntil && performance.now() > awakeUntil) { awakeUntil = 0; for (const d of list) d.body.allowSleep = true; }
+          carry();
           world.step(1 / 120, dt, 6);
           collideBalls(xr, ref);
           for (const b of balls) { b.mesh.position.copy(b.body.position); b.mesh.quaternion.copy(b.body.quaternion); }
@@ -396,7 +422,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v31 並べるモード: 床をなぞって並べてね。');
+      say('v32 並べるモード: 床をなぞって並べてね。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -413,7 +439,7 @@ try {
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v31: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v32: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

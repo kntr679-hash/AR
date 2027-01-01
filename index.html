@@ -98,12 +98,12 @@ try {
     world.removeBody(d.body); world.removeBody(d.floor); scene.remove(d.mesh); updateGround();
   }
 
-  function kick(d, vec) {
+  function kick(d, vec, pow = .006) {
     const now = performance.now();
     if (now - d.kicked < 500) return; // 毎フレーム押し続けない
     d.kicked = now;
     wakeAll();
-    const dir = vec.lengthSq() > .01 ? vec : d.dir, f = .005;
+    const dir = vec.lengthSq() > .01 ? vec : d.dir, f = pow;
     // 2番目の引数は「重心から見た位置」
     d.body.applyImpulse(new C.Vec3(dir.x * f, 0, dir.z * f), new C.Vec3(0, H * .35, 0));
   }
@@ -164,7 +164,7 @@ try {
         baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
         runningMode: 'VIDEO', numHands: 2
       });
-      say('v32: 手の認識の準備OK！');
+      say('v33: 手の認識の準備OK！');
     } catch (e) { say('手の認識を読み込めません: ' + e.message); }
   }
 
@@ -205,7 +205,7 @@ try {
   const TIPS = [4, 8, 12, 16, 20];
   const fingers = Array.from({ length: 21 }, () => {
     const b = new C.Body({ mass: 0, type: C.Body.KINEMATIC, material: domMat, shape: new C.Sphere(.011) });
-    b.position.set(0, -50, 0); world.addBody(b); return b;
+    b.collisionResponse = false; b.position.set(0, -50, 0); world.addBody(b); return b;
   });
   let held = null, holdAt = new C.Vec3();
   function release() { if (held) { held.body.collisionResponse = true; held = null; } }
@@ -216,7 +216,8 @@ try {
     b.velocity.set((holdAt.x - b.position.x) * 10, (holdAt.y - b.position.y) * 10, (holdAt.z - b.position.z) * 10);
     b.quaternion.copy(held.rot); b.angularVelocity.setZero();
   }
-  function hideFingers() { release(); for (const f of fingers) { f.position.set(0, -50, 0); f.velocity.setZero(); } }
+  let prevTips = null;
+  function hideFingers() { prevTips = null; release(); for (const f of fingers) { f.position.set(0, -50, 0); f.velocity.setZero(); } }
 
   function standUp() {
     for (const d of list) {
@@ -272,13 +273,13 @@ try {
     });
     // 画面上で指先がドミノに重なっていたら、奥行きのズレを合わせる
     const cam = new THREE.Vector3().setFromMatrixPosition(toWorld);
-    let best = .025, scale = 1;
+    let best = .04, scale = 1;
     for (const t of TIPS) {
       const u = pos[t].clone().sub(cam), dist = u.length(); u.divideScalar(dist);
       for (const d of list) {
         const rel = new THREE.Vector3().copy(d.body.position).sub(cam), along = rel.dot(u);
         const off = rel.addScaledVector(u, -along).length();
-        if (off < best && Math.abs(along - dist) < .18) { best = off; scale = along / dist; }
+        if (off < best && Math.abs(along - dist) < .3) { best = off; scale = along / dist; }
       }
     }
     pos.forEach(p => p.sub(cam).multiplyScalar(scale).add(cam));
@@ -289,16 +290,39 @@ try {
       hand.setMatrixAt(n++, m.compose(pos[a].clone().lerp(pos[b], i / 5), q, size));
     hand.count = n; hand.instanceMatrix.needsUpdate = true;
     if (!handMode) { hideFingers(); return; }
-    let near = false;
-    fingers.forEach((f, i) => {
-      const p = pos[i];
-      let dx = p.x - f.position.x, dy = p.y - f.position.y, dz = p.z - f.position.z;
-      const len = Math.hypot(dx, dy, dz);
-      if (len > .25) { f.position.set(p.x, p.y, p.z); f.velocity.setZero(); }
-      else { const k = Math.min(10, 1.2 / Math.max(len, .001)); f.velocity.set(dx * k, dy * k, dz * k); } // 速く動かすほど強く当たる
-      near ||= list.some(d => d.body.position.distanceTo(f.position) < .12);
-    });
-    if (near && performance.now() > awakeUntil - 6000) wakeAll();
+    // 画面上で指が通った場所にドミノがあれば押す(速いほど強い)
+    const inv = new THREE.Matrix4().fromArray(view.transform.inverse.matrix), proj = new THREE.Matrix4().fromArray(P);
+    const tips = [...TIPS, 6, 10].map(i => ({ x: ndc[i].x, y: ndc[i].y }));
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(getCam().getWorldQuaternion(new THREE.Quaternion())).setY(0).normalize();
+    const asp = view.camera.width / view.camera.height;
+    const screen = (d, h) => {
+      const v = new THREE.Vector3().copy(d.body.position); v.y += h;
+      v.applyMatrix4(inv); const depth = -v.z; v.applyMatrix4(proj);
+      return { x: v.x * asp, y: v.y, depth };
+    };
+    for (const d of list) {
+      if (d === held || d.body.quaternion.vmult(new C.Vec3(0, 1, 0)).y < .7) continue;
+      const lo = screen(d, -H / 2), hi = screen(d, H / 2);
+      if (lo.depth < .08 || Math.abs(lo.depth - Z) > .35) continue;
+      const ex = hi.x - lo.x, ey = hi.y - lo.y, e2 = ex * ex + ey * ey || 1e-6;
+      const radius = W * .5 * P[5] / lo.depth + .03;
+      const inside = (x, y) => {
+        const t = THREE.MathUtils.clamp(((x * asp - lo.x) * ex + (y - lo.y) * ey) / e2, 0, 1);
+        return Math.hypot(x * asp - lo.x - ex * t, y - lo.y - ey * t) < radius;
+      };
+      tips.some((tip, i) => {
+        const old = prevTips?.[i] || tip;
+        if (inside(old.x, old.y)) return false; // 置きっぱなしの指は無視
+        const hit = [.25, .5, .75, 1].some(k => inside(old.x + (tip.x - old.x) * k, old.y + (tip.y - old.y) * k));
+        if (!hit) return false;
+        const dx = (tip.x - old.x) * asp, dy = tip.y - old.y;
+        const move = right.clone().multiplyScalar(dx).addScaledVector(getFwd(), dy);
+        const sign = move.dot(d.dir) < 0 ? -1 : 1;
+        kick(d, d.dir.clone().multiplyScalar(sign), Math.min(.006 + Math.hypot(dx, dy) * .02, .014));
+        return true;
+      });
+    }
+    prevTips = tips;
     // 親指と人差し指でつまむ。離すと、その勢いで投げる
     const pinch = Math.hypot(w[4].x - w[8].x, w[4].y - w[8].y, w[4].z - w[8].z);
     const mid2 = pos[4].clone().lerp(pos[8], .5);
@@ -422,7 +446,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v32 並べるモード: 床をなぞって並べてね。');
+      say('v33 並べるモード: 床をなぞって並べてね。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -439,7 +463,7 @@ try {
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v32: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v33: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

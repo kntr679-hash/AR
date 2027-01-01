@@ -171,7 +171,7 @@ try {
         baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
         runningMode: 'VIDEO', numHands: 1
       });
-      say('v37: 手の認識の準備OK！');
+      say('v38: 手の認識の準備OK！');
     } catch (e) { say('手の認識を読み込めません: ' + e.message); }
   }
 
@@ -360,10 +360,12 @@ try {
       };
       const load = opt => tf.pipeline('depth-estimation', 'onnx-community/depth-anything-v2-small', { ...opt, progress_callback });
       // fp16が使えない端末もあるのでq4。GPUがだめならCPUで動かす
-      try { depthAI ||= await load({ device: 'webgpu', dtype: 'q4' }); }
-      catch { depthAI = await load({ device: 'wasm', dtype: 'q8' }); }
+      // 一度GPUで失敗するとCPUにも切り替わらないので、先にGPUがあるか調べる
+      const gpu = await navigator.gpu?.requestAdapter().catch(() => null);
+      depthAI ||= await load(gpu ? { device: 'webgpu', dtype: 'q4' } : { device: 'wasm', dtype: 'q8' });
       $('dl').hidden = true;
-      say('AIで計算中…スマホはそのまま');
+      say('AIで計算中…(' + (gpu ? 'GPU' : 'CPU: 少し固まるかも') + ') スマホはそのまま');
+      await new Promise(r => setTimeout(r, 100));
       const t0 = performance.now();
       const out = (await depthAI(new tf.RawImage(img.data, img.width, img.height, 4).rgb())).predicted_depth;
       const sec = ((performance.now() - t0) / 1000).toFixed(1);
@@ -537,7 +539,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v37 並べるモード: 床をなぞって並べてね。');
+      say('v38 並べるモード: 床をなぞって並べてね。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -555,7 +557,7 @@ try {
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v37: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v38億ww: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

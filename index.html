@@ -32,7 +32,7 @@ const $ = id => document.getElementById(id), say = t => $('msg').textContent = t
 try {
   const cdn = 'https://cdn.jsdelivr.net/npm/';
   const [THREE, C] = await Promise.all([import(cdn + 'three@0.170.0/build/three.module.js'), import(cdn + 'cannon-es@0.20.0/dist/cannon-es.js')]);
-  const H = .09, W = .045, T = .012, GAP = .04, MAX = 150;
+  const H = .09, W = .045, T = .01, GAP = .04, MAX = 150;
 
   const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
   renderer.setPixelRatio(1); renderer.setSize(innerWidth, innerHeight); renderer.xr.enabled = true;
@@ -90,7 +90,7 @@ try {
 
     const body = new C.Body({
       mass: .025, material: domMat, shape: new C.Box(new C.Vec3(W / 2, H / 2, T / 2)),
-      linearDamping: .01, angularDamping: stable ? .08 : .01, sleepSpeedLimit: stable ? .03 : .01, sleepTimeLimit: .5
+      linearDamping: .01, angularDamping: stable ? .02 : 0, sleepSpeedLimit: stable ? .03 : .01, sleepTimeLimit: .5
     });
     body.position.set(p.x, p.y + H / 2 + .0005, p.z);
     body.quaternion.setFromEuler(0, yaw, 0);
@@ -114,7 +114,7 @@ try {
     d.kicked = now;
     for (const o of list) { o.body.allowSleep = false; o.body.wakeUp(); }
     awakeUntil = now + 8000;
-    const dir = vec.lengthSq() > .01 ? vec : d.dir, f = .004;
+    const dir = vec.lengthSq() > .01 ? vec : d.dir, f = .005;
     // 2番目の引数は「重心から見た位置」
     d.body.applyImpulse(new C.Vec3(dir.x * f, 0, dir.z * f), new C.Vec3(0, H * .35, 0));
   }
@@ -159,6 +159,18 @@ try {
     depthU.uUv.value.fromArray(info.normDepthBufferFromNormView.matrix); depthU.uOn.value = 1;
   }
 
+  function depthPoint(xr, ref, ax, ay) {
+    const view = xr.getViewerPose(ref)?.views[0];
+    if (!view || !xr.getDepthInformation) return null;
+    try {
+      const z = xr.getDepthInformation(view)?.getDepthInMeters((ax + 1) / 2, (ay + 1) / 2);
+      if (!(z > .2 && z < 2.5)) return null;
+      const inv = new THREE.Matrix4().fromArray(view.projectionMatrix).invert();
+      const v = new THREE.Vector3(ax, -ay, .5).applyMatrix4(inv);
+      return v.multiplyScalar(z / -v.z).applyMatrix4(new THREE.Matrix4().fromArray(view.transform.matrix));
+    } catch { return null; }
+  }
+
   function processXR(xr, ref) {
     if (!activeInput) return;
     const [ax = 0, ay = 0] = activeInput.gamepad?.axes || [];
@@ -168,12 +180,17 @@ try {
     if (!transientHit) return;
     const pose = xr.getHitTestResultsForTransientInput(transientHit)[0]?.results[0]?.getPose(ref);
     if (!pose) return;
-    const m = pose.transform.matrix, p = new THREE.Vector3(m[12], m[13], m[14]);
+    const m = pose.transform.matrix;
+    let p = new THREE.Vector3(m[12], m[13], m[14]);
+    // 平面の推定が机の外まで伸びていたら、深度で測った低いほうを使う
+    const real = depthPoint(xr, ref, ax, ay);
+    if (real && real.y < p.y - .06) p = real;
     if (p.distanceTo(getCam().position) > 2.5) return;
     if (!lastPos) { lastPos = p; return; }
     const diff = p.clone().sub(lastPos), flatD = Math.hypot(diff.x, diff.z);
     if (flatD < GAP) return;
-    if (flatD > .25 || Math.abs(diff.y) > .15) { lastPos = p; return; }
+    if (flatD > .25) { lastPos = p; return; }
+    if (Math.abs(diff.y) > .02) { add(p, new THREE.Vector3(diff.x, 0, diff.z).normalize()); lastPos = p; return; }
     const dir = new THREE.Vector3(diff.x, 0, diff.z).normalize(), steps = Math.min(Math.floor(flatD / GAP), 3);
     let pos = lastPos;
     for (let i = 1; i <= steps; i++) {
@@ -229,7 +246,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v22: なぞって並べて、ドミノをタップすると倒れます。');
+      say('v23: なぞって並べて、ドミノをタップすると倒れます。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -247,7 +264,7 @@ try {
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v22: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v23: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

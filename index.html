@@ -7,12 +7,13 @@
 <style>
 body{margin:0;font-family:system-ui,sans-serif;background:#14323a;color:#fff;touch-action:none;user-select:none}
 #ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:calc(12px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom));pointer-events:none}
-#msg{margin:0;padding:10px 12px;background:#000a;border-radius:8px;line-height:1.5;font-size:14px}
-#bar{display:flex;gap:6px;pointer-events:auto}
-button{flex:1;padding:14px 2px;font-size:14px;font-weight:700;border:0;border-radius:8px;background:#ffd23f;color:#111}
+#msg{margin:0;padding:10px 12px;background:#000a;border-radius:8px;line-height:1.5;font-size:13px}
+#bar{display:flex;gap:5px;pointer-events:auto}
+button{flex:1;padding:13px 2px;font-size:13px;font-weight:700;border:0;border-radius:8px;background:#ffd23f;color:#111}
 button:disabled{opacity:.5}
 .ar #start,#bar .g{display:none}.ar #bar .g{display:block}
 .unstable #stab{background:#ff5d5d;color:#fff}
+.occ #occ{background:#3ddc97;color:#111}
 </style>
 </head>
 <body>
@@ -20,9 +21,10 @@ button:disabled{opacity:.5}
   <p id="msg">読み込み中…</p>
   <div id="bar">
     <button id="start" disabled>ARをはじめる</button>
-    <button class="g" id="stab">安定モード</button>
+    <button class="g" id="stab">安定</button>
+    <button class="g" id="occ">手前隠し:OFF</button>
     <button class="g" id="undo">1個消す</button>
-    <button class="g" id="clear">全部消す</button>
+    <button class="g" id="clear">全消去</button>
   </div>
 </div>
 <script type="module">
@@ -40,51 +42,51 @@ try {
   scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 3));
 
   const world = new C.World({ gravity: new C.Vec3(0, -9.8, 0), allowSleep: true });
-  world.solver.iterations = 15;
-  world.defaultContactMaterial.friction = .65;
-  world.defaultContactMaterial.restitution = .05;
+  world.solver.iterations = 15; world.defaultContactMaterial.friction = .65; world.defaultContactMaterial.restitution = .05;
 
   const reticle = new THREE.Mesh(new THREE.RingGeometry(.02, .028, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd23f }));
   reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
 
   const geo = new THREE.BoxGeometry(W, H, T);
-  const hitGeo = new THREE.BoxGeometry(W * 2.8, H * 2.0, T * 9);
-  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
-  const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
-  const ray = new THREE.Raycaster();
+  const depthU = { uTex: { value: null }, uOn: { value: 0 }, uScale: { value: 0 }, uUv: { value: new THREE.Matrix4() } };
+
+  const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => {
+    const m = new THREE.MeshLambertMaterial({ color: c });
+    m.onBeforeCompile = s => {
+      Object.assign(s.uniforms, depthU);
+      s.vertexShader = 'varying float vZ;\n' + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvZ=-mvPosition.z;');
+      s.fragmentShader = 'uniform sampler2D uTex;uniform float uOn,uScale;uniform mat4 uUv;varying float vZ;\n' +
+        s.fragmentShader.replace('#include <dithering_fragment>', `#include <dithering_fragment>
+        if(uOn>.5){vec2 uv=gl_FragCoord.xy/vec2(${innerWidth.toFixed(1)},${innerHeight.toFixed(1)});
+        vec4 d=texture2D(uTex,(uUv*vec4(uv.x,1.-uv.y,0.,1.)).xy);
+        float z=(d.r+d.g*256.)*uScale;if(z>.05&&z<vZ-.02)discard;}`);
+    };
+    return m;
+  });
 
   const list = [];
-  let hitSource = null, transientHit = null, activeInput = null, mode = null, lastPos = null, prevAxes = null, stable = true;
+  let hitSource = null, transientHit = null, activeInput = null, mode = null, lastPos = null, prevAxes = null;
+  let stable = true, useOcc = false, depthTex = null;
 
   function add(p, dir) {
     if (list.length >= MAX) return;
     const yaw = Math.atan2(dir.x, dir.z);
-
     const floor = new C.Body({ mass: 0 });
     floor.addShape(new C.Box(new C.Vec3(.035, .005, .018)));
-    floor.position.set(p.x, p.y - .005, p.z);
-    floor.quaternion.setFromEuler(0, yaw, 0);
+    floor.position.set(p.x, p.y - .005, p.z); floor.quaternion.setFromEuler(0, yaw, 0);
 
-    const thick = stable ? T * 1.5 : T * 0.85;
     const body = new C.Body({
-      mass: .025,
-      shape: new C.Box(new C.Vec3(W / 2, H / 2, thick / 2)),
-      linearDamping: stable ? .2 : .02,
-      angularDamping: stable ? .3 : .02,
-      sleepSpeedLimit: .015,
-      sleepTimeLimit: .8
+      mass: .025, shape: new C.Box(new C.Vec3(W / 2, H / 2, (stable ? T * 1.5 : T * .85) / 2)),
+      linearDamping: stable ? .2 : .02, angularDamping: stable ? .3 : .02, sleepSpeedLimit: .015, sleepTimeLimit: .8
     });
-
     const tilt = stable ? 0 : (Math.random() - .5) * .16;
     body.position.set(p.x, p.y + H / 2 + .0005, p.z);
     body.quaternion.setFromEuler(tilt, yaw, (Math.random() - .5) * tilt);
 
     const mesh = new THREE.Mesh(geo, mats[list.length % 4]);
     mesh.position.copy(body.position); mesh.quaternion.copy(body.quaternion);
-    const hitBox = new THREE.Mesh(hitGeo, hitMat); mesh.add(hitBox);
-
     world.addBody(floor); world.addBody(body); scene.add(mesh);
-    list.push({ body, floor, mesh, hitBox, dir: dir.clone() });
+    list.push({ body, floor, mesh, dir: dir.clone() });
   }
 
   function remove() {
@@ -94,69 +96,74 @@ try {
 
   function kick(d, vec, pow) {
     d.body.wakeUp();
-    const f = Math.min(Math.max(pow, .015), .075);
-    const dir = (vec.lengthSq() > .01) ? vec : d.dir;
-    d.body.applyImpulse(
-      new C.Vec3(dir.x * f, f * .35, dir.z * f),
-      new C.Vec3(d.body.position.x, d.body.position.y + H * .38, d.body.position.z)
-    );
+    const f = Math.min(Math.max(pow, .02), .09), dir = vec.lengthSq() > .01 ? vec : d.dir;
+    d.body.applyImpulse(new C.Vec3(dir.x * f, f * .4, dir.z * f), new C.Vec3(d.body.position.x, d.body.position.y + H * .4, d.body.position.z));
   }
 
-  function getCamForward() {
-    const xrCam = renderer.xr.getCamera();
-    const cam = (xrCam.cameras && xrCam.cameras[0]) ? xrCam.cameras[0] : xrCam;
-    const v = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.getWorldQuaternion(new THREE.Quaternion())).setY(0);
+  function getCam() { const c = renderer.xr.getCamera(); return c.cameras?.[0] || c; }
+  function getFwd() {
+    const v = new THREE.Vector3(0, 0, -1).applyQuaternion(getCam().getWorldQuaternion(new THREE.Quaternion())).setY(0);
     return v.lengthSq() > .001 ? v.normalize() : new THREE.Vector3(0, 0, -1);
   }
 
-  function findHit(ax, ay) {
+  function findHit2D(ax, ay) {
     if (!list.length) return null;
-    const xrCam = renderer.xr.getCamera();
-    const cam = (xrCam.cameras && xrCam.cameras[0]) ? xrCam.cameras[0] : xrCam;
-    cam.updateMatrixWorld(true);
-    ray.setFromCamera(new THREE.Vector2(ax, -ay), cam);
-    for (const d of list) d.mesh.updateMatrixWorld(true);
-    const hits = ray.intersectObjects(list.map(d => d.hitBox));
-    return hits.length ? list.find(d => d.hitBox === hits[0].object) : null;
+    const cam = getCam(); cam.updateMatrixWorld(true);
+    let best = null, minD = .22;
+    const v = new THREE.Vector3();
+    for (const d of list) {
+      v.set(d.body.position.x, d.body.position.y + H * .2, d.body.position.z).project(cam);
+      if (v.z < 0 || v.z > 1) continue;
+      const dist = Math.hypot(v.x - ax, v.y + ay);
+      if (dist < minD) { minD = dist; best = d; }
+    }
+    return best;
+  }
+
+  function updateOcc(xr, ref) {
+    depthU.uOn.value = 0;
+    if (!useOcc || !xr.getDepthInformation) return;
+    const view = xr.getViewerPose(ref)?.views[0]; if (!view) return;
+    let info = null; try { info = xr.getDepthInformation(view); } catch { return; }
+    if (!info?.data) return;
+    if (!depthTex || depthTex.image.width !== info.width || depthTex.image.height !== info.height) {
+      depthTex?.dispose();
+      depthTex = new THREE.DataTexture(new Uint8Array(info.data), info.width, info.height, THREE.RGFormat, THREE.UnsignedByteType);
+      depthTex.minFilter = depthTex.magFilter = THREE.LinearFilter;
+    } else { depthTex.image.data.set(new Uint8Array(info.data)); }
+    depthTex.needsUpdate = true;
+    depthU.uTex.value = depthTex; depthU.uScale.value = info.rawValueToMeters;
+    depthU.uUv.value.fromArray(info.normDepthBufferFromNormView.matrix); depthU.uOn.value = 1;
   }
 
   function processXR(xr, ref) {
     if (!activeInput) return;
-    const axes = activeInput.gamepad?.axes;
-    const ax = axes ? axes[0] : 0, ay = axes ? axes[1] : 0;
+    const [ax = 0, ay = 0] = activeInput.gamepad?.axes || [];
     const spd = prevAxes ? Math.hypot(ax - prevAxes[0], ay - prevAxes[1]) * 400 : 0;
     prevAxes = [ax, ay];
 
     if (!mode) {
-      const hit = findHit(ax, ay);
-      if (hit) { mode = 'kick'; kick(hit, getCamForward(), .018); return; }
+      const hit = findHit2D(ax, ay);
+      if (hit) { mode = 'kick'; kick(hit, getFwd(), .022); return; }
       mode = 'draw';
     }
-
     if (mode === 'kick') {
-      const hit = findHit(ax, ay);
-      if (hit) kick(hit, getCamForward(), .015 + spd * .0015);
+      const hit = findHit2D(ax, ay);
+      if (hit) kick(hit, getFwd(), .02 + spd * .002);
       return;
     }
-
     if (mode === 'draw' && transientHit) {
-      const tResults = xr.getHitTestResultsForTransientInput(transientHit);
-      const pose = tResults[0]?.results[0]?.getPose(ref);
+      const pose = xr.getHitTestResultsForTransientInput(transientHit)[0]?.results[0]?.getPose(ref);
       if (!pose) return;
-      const m = pose.transform.matrix;
-      const p = new THREE.Vector3(m[12], m[13], m[14]);
+      const m = pose.transform.matrix, p = new THREE.Vector3(m[12], m[13], m[14]);
       if (p.distanceTo(renderer.xr.getCamera().position) > 2.5) return;
-
       if (!lastPos) { lastPos = p; return; }
-      const diff = p.clone().sub(lastPos), flatDist = Math.hypot(diff.x, diff.z);
-      if (flatDist < GAP) return;
-      if (flatDist > .25 || Math.abs(diff.y) > .15) { lastPos = p; return; }
-
-      const dir = new THREE.Vector3(diff.x, 0, diff.z).normalize();
-      const steps = Math.min(Math.floor(flatDist / GAP), 3);
+      const diff = p.clone().sub(lastPos), flatD = Math.hypot(diff.x, diff.z);
+      if (flatD < GAP) return;
+      if (flatD > .25 || Math.abs(diff.y) > .15) { lastPos = p; return; }
+      const dir = new THREE.Vector3(diff.x, 0, diff.z).normalize(), steps = Math.min(Math.floor(flatD / GAP), 3);
       for (let i = 1; i <= steps; i++) {
-        const t = (GAP * i) / flatDist;
-        const pos = lastPos.clone().lerp(p, t);
+        const t = (GAP * i) / flatD, pos = lastPos.clone().lerp(p, t);
         pos.y = THREE.MathUtils.lerp(lastPos.y, p.y, t);
         if (!list.length) add(lastPos, dir);
         add(pos, dir);
@@ -176,6 +183,7 @@ try {
           reticle.visible = !!pose;
           if (pose) reticle.matrix.fromArray(pose.transform.matrix);
         }
+        updateOcc(xr, ref);
         processXR(xr, ref);
       }
       if (list.length) {
@@ -190,33 +198,35 @@ try {
   $('start').onclick = async () => {
     try {
       const session = await navigator.xr.requestSession('immersive-ar', {
-        requiredFeatures: ['local-floor', 'hit-test'],
-        optionalFeatures: ['dom-overlay'],
-        domOverlay: { root: $('ui') }
+        requiredFeatures: ['local-floor', 'hit-test'], optionalFeatures: ['dom-overlay', 'depth-sensing'],
+        domOverlay: { root: $('ui') }, depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha'] }
       });
       await renderer.xr.setSession(session);
       document.body.classList.add('ar');
       hitSource = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
       transientHit = await session.requestHitTestSourceForTransientInput({ profile: 'generic-touchscreen' });
-
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; prevAxes = null; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; prevAxes = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('なぞって並べて、ドミノを触ると吹っ飛びます！左下のボタンで不安定モード切替。');
+      say('なぞって並べて、ドミノをタップで吹っ飛びます！「手前隠し」で手が前に映ります。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
-    stable = !stable;
-    document.body.classList.toggle('unstable', !stable);
-    $('stab').textContent = stable ? '安定モード' : '不安定モード';
-    say(stable ? '【安定モード】隣と干渉せずしっかり自立します。' : '【不安定モード】グラつきやすくスリル満点！');
+    stable = !stable; document.body.classList.toggle('unstable', !stable);
+    $('stab').textContent = stable ? '安定' : '不安定';
+    say(stable ? '【安定モード】しっかり自立します。' : '【不安定モード】グラつきやすくスリル満点！');
+  };
+  $('occ').onclick = () => {
+    useOcc = !useOcc; document.body.classList.toggle('occ', useOcc);
+    $('occ').textContent = useOcc ? '手前隠し:ON' : '手前隠し:OFF';
+    say(useOcc ? '【手前隠しON】手がドミノより手前に映ります（重くなったらOFFに）。' : '【手前隠しOFF】標準描画です。');
   };
   $('undo').onclick = remove;
   $('clear').onclick = () => { while (list.length) remove(); lastPos = null; };
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v17: 布団や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v18: 布団や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

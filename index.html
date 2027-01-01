@@ -13,7 +13,6 @@ button{flex:1;padding:13px 2px;font-size:13px;font-weight:700;border:0;border-ra
 button:disabled{opacity:.5}
 .ar #start,#bar .g{display:none}.ar #bar .g{display:block}
 .unstable #stab{background:#ff5d5d;color:#fff}
-.occ #occ{background:#3ddc97;color:#111}
 </style>
 </head>
 <body>
@@ -22,7 +21,7 @@ button:disabled{opacity:.5}
   <div id="bar">
     <button id="start" disabled>ARをはじめる</button>
     <button class="g" id="stab">安定</button>
-    <button class="g" id="occ">手前隠し:OFF</button>
+    <button class="g" id="ball">ボール</button>
     <button class="g" id="undo">1個消す</button>
     <button class="g" id="clear">全消去</button>
   </div>
@@ -60,25 +59,11 @@ try {
   reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
 
   const geo = new THREE.BoxGeometry(W, H, T);
-  const depthU = { uTex: { value: null }, uOn: { value: 0 }, uScale: { value: 0 }, uUv: { value: new THREE.Matrix4() }, uRes: { value: new THREE.Vector2(1, 1) } };
-
-  const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => {
-    const m = new THREE.MeshLambertMaterial({ color: c });
-    m.onBeforeCompile = s => {
-      Object.assign(s.uniforms, depthU);
-      s.vertexShader = 'varying float vZ;\n' + s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvZ=-mvPosition.z;');
-      s.fragmentShader = 'uniform sampler2D uTex;uniform float uOn,uScale;uniform mat4 uUv;uniform vec2 uRes;varying float vZ;\n' +
-        s.fragmentShader.replace('#include <dithering_fragment>', `#include <dithering_fragment>
-        if(uOn>.5){vec2 uv=gl_FragCoord.xy/uRes;
-        vec4 d=texture2D(uTex,(uUv*vec4(uv.x,1.-uv.y,0.,1.)).xy);
-        float z=d.r*uScale;if(z>.05&&z<vZ-.02)discard;}`);
-    };
-    return m;
-  });
+  const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
 
   const list = [];
   let hitSource = null, transientHit = null, activeInput = null, mode = null, lastPos = null;
-  let stable = true, useOcc = false, depthTex = null;
+  let stable = true;
 
   function add(p, dir) {
     if (list.length >= MAX) return;
@@ -112,11 +97,51 @@ try {
     const now = performance.now();
     if (now - d.kicked < 500) return; // 毎フレーム押し続けない
     d.kicked = now;
-    for (const o of list) { o.body.allowSleep = false; o.body.wakeUp(); }
-    awakeUntil = now + 8000;
+    wakeAll();
     const dir = vec.lengthSq() > .01 ? vec : d.dir, f = .005;
     // 2番目の引数は「重心から見た位置」
     d.body.applyImpulse(new C.Vec3(dir.x * f, 0, dir.z * f), new C.Vec3(0, H * .35, 0));
+  }
+
+  function wakeAll() {
+    for (const o of list) { o.body.allowSleep = false; o.body.wakeUp(); }
+    awakeUntil = performance.now() + 8000;
+  }
+
+  const balls = [], ballGeo = new THREE.SphereGeometry(.025, 16, 12), ballMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  function removeBall() { const b = balls.shift(); if (b) { world.removeBody(b.body); scene.remove(b.mesh); } }
+  function throwBall() {
+    if (balls.length >= 5) removeBall();
+    const cam = getCam(), pos = cam.getWorldPosition(new THREE.Vector3());
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.getWorldQuaternion(new THREE.Quaternion()));
+    pos.addScaledVector(dir, .12);
+    const body = new C.Body({ mass: .06, material: domMat, shape: new C.Sphere(.025), linearDamping: .1, angularDamping: .3 });
+    body.position.set(pos.x, pos.y, pos.z);
+    body.velocity.set(dir.x * 1.6, dir.y * 1.6 + .4, dir.z * 1.6);
+    const mesh = new THREE.Mesh(ballGeo, ballMat); mesh.position.copy(pos);
+    world.addBody(body); scene.add(mesh); balls.push({ body, mesh });
+    wakeAll();
+  }
+
+  // 深度で、本物の足や物がドミノに触れたか調べる
+  function touchReal(xr, ref) {
+    if (activeInput || !xr.getDepthInformation) return;
+    const view = xr.getViewerPose(ref)?.views[0]; if (!view) return;
+    let info = null; try { info = xr.getDepthInformation(view); } catch { return; }
+    if (!info) return;
+    const inv = new THREE.Matrix4().fromArray(view.transform.inverse.matrix);
+    const proj = new THREE.Matrix4().fromArray(view.projectionMatrix);
+    for (const d of list) {
+      if (d.body.quaternion.vmult(new C.Vec3(0, 1, 0)).y < .7) continue; // 倒れたものは無視
+      const up = d.body.quaternion.vmult(new C.Vec3(0, H * .25, 0));
+      const v = new THREE.Vector3().copy(d.body.position).add(up).applyMatrix4(inv);
+      const z = -v.z; v.applyMatrix4(proj);
+      if (z < .25 || z > 1.5 || Math.abs(v.x) > .9 || Math.abs(v.y) > .9) { d.hits = 0; continue; }
+      const real = info.getDepthInMeters((v.x + 1) / 2, (1 - v.y) / 2);
+      if (real > z + .035) { d.clear = true; d.hits = 0; continue; } // 周りに何もない
+      d.hits = d.clear && real > z - .05 && real < z + .025 ? (d.hits || 0) + 1 : 0;
+      if (d.hits >= 3) { d.clear = false; d.hits = 0; kick(d, getFwd()); }
+    }
   }
 
   function getCam() { const c = renderer.xr.getCamera(); return c.cameras?.[0] || c; }
@@ -135,28 +160,6 @@ try {
       if (dist < minD) { minD = dist; best = d; }
     }
     return best;
-  }
-
-  let depthState = 'この端末では深度が使えません';
-  function updateOcc(xr, ref) {
-    depthU.uOn.value = 0;
-    if (!xr.getDepthInformation) return;
-    const view = xr.getViewerPose(ref)?.views[0]; if (!view) return;
-    let info = null;
-    try { info = xr.getDepthInformation(view); } catch (e) { depthState = '深度エラー: ' + e.message; return; }
-    if (!info?.data) { depthState = '深度データがまだ来ていません(端末をゆっくり動かしてね)'; return; }
-    depthState = '深度OK ' + info.width + '×' + info.height;
-    if (!useOcc) return;
-    const raw = xr.session.depthDataFormat === 'float32' ? new Float32Array(info.data) : new Uint16Array(info.data);
-    if (!depthTex || depthTex.image.width !== info.width || depthTex.image.height !== info.height) {
-      depthTex?.dispose();
-      depthTex = new THREE.DataTexture(new Float32Array(info.width * info.height), info.width, info.height, THREE.RedFormat, THREE.FloatType);
-    }
-    depthTex.image.data.set(raw); depthTex.needsUpdate = true;
-    const vp = getCam().viewport;
-    depthU.uTex.value = depthTex; depthU.uScale.value = info.rawValueToMeters;
-    depthU.uRes.value.set(vp.z, vp.w);
-    depthU.uUv.value.fromArray(info.normDepthBufferFromNormView.matrix); depthU.uOn.value = 1;
   }
 
   function depthPoint(xr, ref, ax, ay) {
@@ -213,12 +216,13 @@ try {
             reticle.visible = !!pose;
             if (pose) reticle.matrix.fromArray(pose.transform.matrix);
           }
-          updateOcc(xr, ref);
           processXR(xr, ref);
+          touchReal(xr, ref);
         }
-        if (list.length) {
+        if (list.length || balls.length) {
           if (awakeUntil && performance.now() > awakeUntil) { awakeUntil = 0; for (const d of list) d.body.allowSleep = true; }
           world.step(1 / 120, dt, 6);
+          for (const b of balls) { b.mesh.position.copy(b.body.position); b.mesh.quaternion.copy(b.body.quaternion); }
           for (const d of list) {
             if (d.body.position.y < d.floor.position.y - 1) d.body.sleep(); // 落ちたら計算を止める
             d.mesh.position.copy(d.body.position); d.mesh.quaternion.copy(d.body.quaternion);
@@ -246,7 +250,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v23: なぞって並べて、ドミノをタップすると倒れます。');
+      say('v24: なぞって並べて、ドミノをタップすると倒れます。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -254,17 +258,13 @@ try {
     $('stab').textContent = stable ? '安定' : '不安定';
     say('次に置くドミノから' + (stable ? '安定モードです。' : '不安定モードです。'));
   };
-  $('occ').onclick = () => {
-    useOcc = !useOcc; document.body.classList.toggle('occ', useOcc);
-    $('occ').textContent = useOcc ? '手前隠し:ON' : '手前隠し:OFF';
-    say(depthState);
-  };
+  $('ball').onclick = throwBall;
   $('undo').onclick = remove;
-  $('clear').onclick = () => { while (list.length) remove(); lastPos = null; };
+  $('clear').onclick = () => { while (list.length) remove(); while (balls.length) removeBall(); lastPos = null; };
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v23: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v24: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

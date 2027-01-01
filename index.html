@@ -22,6 +22,7 @@ button:disabled{opacity:.5}
 <div id="ui">
   <p id="msg">読み込み中…</p>
   <div id="dl" hidden><span id="dltext"></span><progress id="dlbar" max="100" value="0"></progress></div>
+  <div id="diag" style="align-self:center;background:#000a;border-radius:8px;padding:4px 10px;font-size:12px;margin-top:auto;margin-bottom:6px"></div>
   <div id="bar">
     <button id="start" disabled>ARをはじめる</button>
     <button class="g" id="stab">安定</button>
@@ -104,11 +105,12 @@ try {
     world.removeBody(d.body); world.removeBody(d.floor); scene.remove(d.mesh); updateGround();
   }
 
+  let kicks = 0, diagAt = 0;
   function kick(d, vec, pow = .006) {
     const now = performance.now();
     if (now - d.kicked < 500) return; // 毎フレーム押し続けない
     d.kicked = now;
-    d.body.wakeUp();
+    d.body.wakeUp(); kicks++;
     const dir = vec.lengthSq() > .01 ? vec : d.dir, f = pow;
     // 2番目の引数は「重心から見た位置」
     d.body.applyImpulse(new C.Vec3(dir.x * f, 0, dir.z * f), new C.Vec3(0, H * .35, 0));
@@ -147,10 +149,10 @@ try {
       const up = d.body.quaternion.vmult(new C.Vec3(0, H * .25, 0));
       const v = new THREE.Vector3().copy(d.body.position).add(up).applyMatrix4(inv);
       const z = -v.z; v.applyMatrix4(proj);
-      if (z < .25 || z > 1.5 || Math.abs(v.x) > .9 || Math.abs(v.y) > .9) { d.hits = 0; continue; }
+      if (z < .25 || z > 2 || Math.abs(v.x) > .9 || Math.abs(v.y) > .9) { d.hits = 0; continue; }
       const real = info.getDepthInMeters((v.x + 1) / 2, (1 - v.y) / 2);
       if (real > z + .035) { d.clear = true; d.hits = 0; continue; } // 周りに何もない
-      d.hits = d.clear && real > z - .05 && real < z + .025 ? (d.hits || 0) + 1 : 0;
+      d.hits = d.clear && real > z - .12 && real < z + .03 ? (d.hits || 0) + 1 : 0;
       if (d.hits >= 2) { d.clear = false; d.hits = 0; kick(d, getFwd()); }
     }
   }
@@ -170,7 +172,7 @@ try {
         baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
         runningMode: 'VIDEO', numHands: 1
       });
-      say('v41: 手の認識の準備OK！');
+      say('v42: 手の認識の準備OK！');
     } catch (e) { say('手の認識を読み込めません: ' + e.message); }
   }
 
@@ -420,7 +422,7 @@ try {
       if (b && Math.abs(b.tall - tall) < .015) continue;
       if (b) { world.removeBody(b); blocks.delete(k); }
       // 低すぎ・高すぎ・ドミノの周りには置かない
-      if (tall < .03 || tall > .6 || blocks.size >= 300 || list.some(d => Math.hypot(d.home.x - x, d.home.z - z) < .05)) continue;
+      if (tall < .045 || tall > .6 || blocks.size >= 300 || list.some(d => Math.hypot(d.home.x - x, d.home.z - z) < .12)) continue;
       b = new C.Body({ mass: 0, material: floorMat, shape: new C.Box(new C.Vec3(CELL / 2, tall / 2, CELL / 2)) });
       b.position.set(x, base + tall / 2, z); b.tall = tall;
       world.addBody(b); blocks.set(k, b);
@@ -508,6 +510,8 @@ try {
     if (real && real.y < p.y - .06) p = real;
     const sh = heights.get(key(p));
     if (sh !== undefined && Math.abs(sh - p.y) < .5 && Math.abs(sh - p.y) > .025) p.y = sh; // スキャンした段の高さを使う
+    const base = list.length ? ground.position.y + .002 : floorY;
+    if (Math.abs(p.y - base) < .035) p.y = base; // 数cmのブレは床にそろえる
     if (p.distanceTo(getCam().position) > 2.5) return;
     if (!lastPos) { // タップした所に1個置く
       lastPos = p;
@@ -547,11 +551,15 @@ try {
             if (pose && !list.length) { floorY = reticle.matrix.elements[13]; updateGround(); }
           }
           processXR(xr, ref);
+          if (time - diagAt > 300) {
+            diagAt = time;
+            $('diag').textContent = '手: ' + (!detector ? '準備中' : scanning ? 'スキャン中は休み' : hand.count ? '見えてる' : 'なし') + ' / 押した回数: ' + kicks;
+          }
           if (detector && autoScan) { autoScan = false; autoAt = time + 3000; } // 手の認識の準備後に1回だけ
           if (autoAt && time > autoAt) { autoAt = 0; scanReq = true; }
           if (scanReq && !scanning) startScan(xr, ref);
           if (!scanning && !activeInput && !hand.count && time - lastLight > 2000) { lastLight = time; lightScan(xr, ref); }
-          if ((frameNo = (frameNo + 1) % 4) === 0) touchReal(xr, ref);
+          if ((frameNo = (frameNo + 1) % 2) === 0) touchReal(xr, ref);
           try { trackHands(xr, ref, time); } catch (e) { say('手の認識エラー: ' + e.message); detector = null; hand.count = 0; hideFingers(); renderer.resetState(); }
         }
         if (list.length || balls.length) {
@@ -594,7 +602,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v41: 床を映して待ってね。自動でスキャンするよ。タップかなぞると置けて、手で触ると動くよ。');
+      say('v42: 床を映して待ってね。自動でスキャンするよ。タップかなぞると置けて、手で触ると動くよ。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -603,7 +611,7 @@ try {
     say('次に置くドミノから' + (stable ? '安定モードです。' : '不安定モードです。'));
   };
   $('ball').onclick = throwBall;
-  $('scan').onclick = () => { if (!scanning) scanReq = true; };
+  $('scan').onclick = () => { lastLight = 0; say('軽いスキャンをしたよ。'); };
   $('up').onclick = standUp;
   $('undo').onclick = remove;
   $('clear').onclick = () => {
@@ -615,7 +623,7 @@ try {
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v41: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v42: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

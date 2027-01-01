@@ -35,7 +35,7 @@ const $ = id => document.getElementById(id), say = t => $('msg').textContent = t
 try {
   const cdn = 'https://cdn.jsdelivr.net/npm/';
   const [THREE, C] = await Promise.all([import(cdn + 'three@0.170.0/build/three.module.js'), import(cdn + 'cannon-es@0.20.0/dist/cannon-es.js')]);
-  const H = .09, W = .045, T = .01, GAP = .04, MAX = 150;
+  const H = .09, W = .045, T = .01, GAP = .04, MAX = 500;
 
   const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
   renderer.setPixelRatio(1); renderer.setSize(innerWidth, innerHeight); renderer.xr.enabled = true;
@@ -45,7 +45,7 @@ try {
   scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 3));
 
   const world = new C.World({ gravity: new C.Vec3(0, -9.8, 0), allowSleep: true });
-  world.solver.iterations = 15;
+  world.broadphase = new C.SAPBroadphase(world); world.solver.iterations = 12;
   world.defaultContactMaterial.friction = .6; world.defaultContactMaterial.restitution = 0;
   const domMat = new C.Material(), floorMat = new C.Material();
   world.addContactMaterial(new C.ContactMaterial(domMat, domMat, { friction: .15, restitution: 0 }));
@@ -57,6 +57,7 @@ try {
   function updateGround() {
     ground.position.y = list.length ? Math.min(...list.map(d => d.floor.position.y)) + .008 : floorY;
     ground.aabbNeedsUpdate = true;
+    for (const d of list) if (!d.tiled && d.floor.position.y + .008 - ground.position.y > .006) { d.tiled = true; world.addBody(d.floor); }
   }
   let awakeUntil = 0;
 
@@ -64,7 +65,10 @@ try {
   reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
 
   const geo = new THREE.BoxGeometry(W, H, T);
-  const mats = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.MeshLambertMaterial({ color: c }));
+  const inst = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial(), MAX);
+  inst.count = 0; inst.frustumCulled = false; scene.add(inst);
+  const colors = [0xff5d5d, 0xffd23f, 0x3ddc97, 0x4ea8ff].map(c => new THREE.Color(c));
+  for (let i = 0; i < MAX; i++) inst.setColorAt(i, colors[i % 4]);
 
   const list = [];
   let hitSource = null, transientHit = null, activeInput = null, mode = null, lastPos = null;
@@ -86,9 +90,9 @@ try {
     body.quaternion.setFromEuler(0, yaw, 0);
     body.sleep();
 
-    const mesh = new THREE.Mesh(geo, mats[list.length % 4]);
+    const mesh = new THREE.Object3D();
     mesh.position.copy(body.position); mesh.quaternion.copy(body.quaternion);
-    world.addBody(floor); world.addBody(body); scene.add(mesh);
+    world.addBody(body);
     list.push({ body, floor, mesh, dir: dir.clone(), kicked: 0, home: body.position.clone(), rot: body.quaternion.clone() });
     updateGround();
   }
@@ -102,7 +106,7 @@ try {
     const now = performance.now();
     if (now - d.kicked < 500) return; // 毎フレーム押し続けない
     d.kicked = now;
-    wakeAll();
+    d.body.wakeUp();
     const dir = vec.lengthSq() > .01 ? vec : d.dir, f = pow;
     // 2番目の引数は「重心から見た位置」
     d.body.applyImpulse(new C.Vec3(dir.x * f, 0, dir.z * f), new C.Vec3(0, H * .35, 0));
@@ -125,7 +129,7 @@ try {
     body.velocity.set(dir.x * 1.6, dir.y * 1.6 + .4, dir.z * 1.6);
     const mesh = new THREE.Mesh(ballGeo, ballMat); mesh.position.copy(pos);
     world.addBody(body); scene.add(mesh); balls.push({ body, mesh });
-    wakeAll();
+    // 当たったドミノだけが起きる
   }
 
   // 深度で、本物の足や物がドミノに触れたか調べる
@@ -145,7 +149,7 @@ try {
       const real = info.getDepthInMeters((v.x + 1) / 2, (1 - v.y) / 2);
       if (real > z + .035) { d.clear = true; d.hits = 0; continue; } // 周りに何もない
       d.hits = d.clear && real > z - .05 && real < z + .025 ? (d.hits || 0) + 1 : 0;
-      if (d.hits >= 3) { d.clear = false; d.hits = 0; kick(d, getFwd()); }
+      if (d.hits >= 2) { d.clear = false; d.hits = 0; kick(d, getFwd()); }
     }
   }
 
@@ -162,9 +166,9 @@ try {
       const files = await mp.FilesetResolver.forVisionTasks(base + '/wasm');
       detector = await mp.HandLandmarker.createFromOptions(files, {
         baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
-        runningMode: 'VIDEO', numHands: 2
+        runningMode: 'VIDEO', numHands: 1
       });
-      say('v33: 手の認識の準備OK！');
+      say('v34: 手の認識の準備OK！');
     } catch (e) { say('手の認識を読み込めません: ' + e.message); }
   }
 
@@ -233,7 +237,7 @@ try {
     const gl = renderer.getContext();
     binding ||= new XRWebGLBinding(renderer.xr.getSession(), gl);
     const rt = renderer.getRenderTarget(), w = view.camera.width, h = view.camera.height;
-    const cw = 288, ch = Math.round(cw * h / w);
+    const cw = 192, ch = Math.round(cw * h / w);
     const tex = binding.getCameraImage(view.camera);
     if (!rbo) {
       rbo = gl.createRenderbuffer(); fbRead = gl.createFramebuffer(); fbDraw = gl.createFramebuffer();
@@ -292,7 +296,7 @@ try {
     if (!handMode) { hideFingers(); return; }
     // 画面上で指が通った場所にドミノがあれば押す(速いほど強い)
     const inv = new THREE.Matrix4().fromArray(view.transform.inverse.matrix), proj = new THREE.Matrix4().fromArray(P);
-    const tips = [...TIPS, 6, 10].map(i => ({ x: ndc[i].x, y: ndc[i].y }));
+    const tips = ndc;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(getCam().getWorldQuaternion(new THREE.Quaternion())).setY(0).normalize();
     const asp = view.camera.width / view.camera.height;
     const screen = (d, h) => {
@@ -312,7 +316,7 @@ try {
       };
       tips.some((tip, i) => {
         const old = prevTips?.[i] || tip;
-        if (inside(old.x, old.y)) return false; // 置きっぱなしの指は無視
+        if (inside(old.x, old.y) && Math.hypot(tip.x - old.x, tip.y - old.y) < .02) return false; // 置きっぱなしは無視
         const hit = [.25, .5, .75, 1].some(k => inside(old.x + (tip.x - old.x) * k, old.y + (tip.y - old.y) * k));
         if (!hit) return false;
         const dx = (tip.x - old.x) * asp, dy = tip.y - old.y;
@@ -330,7 +334,7 @@ try {
     if (held && (pinch > .045 || !list.includes(held))) release();
     else if (!held && pinch < .025) {
       held = list.find(d => d.body.position.distanceTo(holdAt) < .065) || null;
-      if (held) { held.body.collisionResponse = false; wakeAll(); }
+      if (held) { held.body.collisionResponse = false; held.body.wakeUp(); }
     }
   }
 
@@ -395,7 +399,7 @@ try {
     lastPos = pos; // 置いた場所から続ける
   }
 
-  let prev = 0;
+  let prev = 0, frameNo = 0;
   renderer.setAnimationLoop((time, xr) => {
     try {
       const dt = Math.min((time - prev) / 1000, .05); prev = time;
@@ -409,12 +413,16 @@ try {
             if (pose && !list.length) { floorY = reticle.matrix.elements[13]; updateGround(); }
           }
           processXR(xr, ref);
-          touchReal(xr, ref);
+          if ((frameNo = (frameNo + 1) % 4) === 0) touchReal(xr, ref);
           try { trackHands(xr, ref, time); } catch (e) { say('手の認識エラー: ' + e.message); detector = null; hand.count = 0; hideFingers(); renderer.resetState(); }
         }
         if (list.length || balls.length) {
           if (awakeUntil && performance.now() > awakeUntil) { awakeUntil = 0; for (const d of list) d.body.allowSleep = true; }
           carry();
+          for (const m of list) { // 動いているドミノの周りだけ起こす
+            if (m.body.sleepState === C.Body.SLEEPING || m.body.velocity.lengthSquared() + m.body.angularVelocity.lengthSquared() < .01) continue;
+            for (const o of list) if (o.body.sleepState === C.Body.SLEEPING && o.body.position.distanceTo(m.body.position) < .1) o.body.wakeUp();
+          }
           world.step(1 / 120, dt, 6);
           collideBalls(xr, ref);
           for (const b of balls) { b.mesh.position.copy(b.body.position); b.mesh.quaternion.copy(b.body.quaternion); }
@@ -424,6 +432,8 @@ try {
           }
         }
       }
+      list.forEach((d, i) => { d.mesh.updateMatrix(); inst.setMatrixAt(i, d.mesh.matrix); });
+      inst.count = list.length; inst.instanceMatrix.needsUpdate = true;
       renderer.render(scene, camera);
     } catch (e) { say('エラー: ' + e.message); }
   });
@@ -446,7 +456,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v33 並べるモード: 床をなぞって並べてね。');
+      say('v34 並べるモード: 床をなぞって並べてね。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -463,7 +473,7 @@ try {
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v33: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v34: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

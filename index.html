@@ -14,12 +14,14 @@ button{flex:1;padding:13px 2px;font-size:13px;font-weight:700;border:0;border-ra
 button:disabled{opacity:.5}
 .ar #start,#bar .g{display:none}.ar #bar .g{display:block}
 .unstable #stab{background:#ff5d5d;color:#fff}
+#dl{background:#000c;border-radius:8px;padding:10px 12px;font-size:13px}#dl[hidden]{display:none}#dlbar{display:block;width:100%;height:16px;margin-top:6px;accent-color:#3ddc97}
 </style>
 </head>
 <body>
 <video id="cam" playsinline muted></video>
 <div id="ui">
   <p id="msg">読み込み中…</p>
+  <div id="dl" hidden><span id="dltext"></span><progress id="dlbar" max="100" value="0"></progress></div>
   <div id="bar">
     <button id="start" disabled>ARをはじめる</button>
     <button class="g" id="stab">安定</button>
@@ -169,7 +171,7 @@ try {
         baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
         runningMode: 'VIDEO', numHands: 1
       });
-      say('v36: 手の認識の準備OK！');
+      say('v37: 手の認識の準備OK！');
     } catch (e) { say('手の認識を読み込めません: ' + e.message); }
   }
 
@@ -348,10 +350,20 @@ try {
     try {
       say('スキャン中…(初回はAIのダウンロードがあるよ。スマホはそのまま)');
       const tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5');
-      const load = opt => tf.pipeline('depth-estimation', 'onnx-community/depth-anything-v2-small', opt);
+      const files = {};
+      const progress_callback = e => { // ファイルごとの進み具合をまとめて表示
+        if (e.status !== 'progress' || !e.total) return;
+        files[e.file] = e;
+        const all = Object.values(files), got = all.reduce((n, f) => n + f.loaded, 0), total = all.reduce((n, f) => n + f.total, 0);
+        $('dl').hidden = false; $('dlbar').value = got / total * 100;
+        $('dltext').textContent = 'AIダウンロード中 ' + Math.floor(got / total * 100) + '% (' + (got / 1e6).toFixed(1) + ' / ' + (total / 1e6).toFixed(1) + ' MB)';
+      };
+      const load = opt => tf.pipeline('depth-estimation', 'onnx-community/depth-anything-v2-small', { ...opt, progress_callback });
       // fp16が使えない端末もあるのでq4。GPUがだめならCPUで動かす
       try { depthAI ||= await load({ device: 'webgpu', dtype: 'q4' }); }
       catch { depthAI = await load({ device: 'wasm', dtype: 'q8' }); }
+      $('dl').hidden = true;
+      say('AIで計算中…スマホはそのまま');
       const t0 = performance.now();
       const out = (await depthAI(new tf.RawImage(img.data, img.width, img.height, 4).rgb())).predicted_depth;
       const sec = ((performance.now() - t0) / 1000).toFixed(1);
@@ -381,7 +393,7 @@ try {
       dots = new THREE.Points(new THREE.BufferGeometry().setFromPoints(verts), new THREE.PointsMaterial({ color: 0x00ffcc, size: .006 }));
       scene.add(dots); setTimeout(() => dots.visible = false, 6000);
       say('スキャン完了！ AIの計算 ' + sec + '秒。水色の点が床や段に重なっているか見てね。');
-    } catch (e) { say('スキャン失敗: ' + e.message); }
+    } catch (e) { say('スキャン失敗: ' + e.message); $('dl').hidden = true; }
     scanning = false;
   }
 
@@ -525,7 +537,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v36 並べるモード: 床をなぞって並べてね。');
+      say('v37 並べるモード: 床をなぞって並べてね。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -543,7 +555,7 @@ try {
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v36: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v37: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>

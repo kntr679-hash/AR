@@ -42,9 +42,19 @@ try {
   scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 3));
 
   const world = new C.World({ gravity: new C.Vec3(0, -9.8, 0), allowSleep: true });
-  world.broadphase = new C.SAPBroadphase(world);
   world.solver.iterations = 15;
   world.defaultContactMaterial.friction = .6; world.defaultContactMaterial.restitution = 0;
+  const domMat = new C.Material(), floorMat = new C.Material();
+  world.addContactMaterial(new C.ContactMaterial(domMat, domMat, { friction: .15, restitution: 0 }));
+  world.addContactMaterial(new C.ContactMaterial(domMat, floorMat, { friction: .8, restitution: 0 }));
+  // 一番低い段の高さに、どこまでも続く床を置く(バックルーム防止)
+  const ground = new C.Body({ mass: 0, shape: new C.Plane(), material: floorMat });
+  ground.quaternion.setFromEuler(-Math.PI / 2, 0, 0); ground.position.y = -100; world.addBody(ground);
+  function updateGround() {
+    ground.position.y = list.length ? Math.min(...list.map(d => d.floor.position.y)) + .008 : -100;
+    ground.aabbNeedsUpdate = true;
+  }
+  let awakeUntil = 0;
 
   const reticle = new THREE.Mesh(new THREE.RingGeometry(.02, .028, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd23f }));
   reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
@@ -61,7 +71,7 @@ try {
         s.fragmentShader.replace('#include <dithering_fragment>', `#include <dithering_fragment>
         if(uOn>.5){vec2 uv=gl_FragCoord.xy/uRes;
         vec4 d=texture2D(uTex,(uUv*vec4(uv.x,1.-uv.y,0.,1.)).xy);
-        float z=(d.r*255.+d.g*65280.)*uScale;if(z>.05&&z<vZ-.02)discard;}`);
+        float z=d.r*uScale;if(z>.05&&z<vZ-.02)discard;}`);
     };
     return m;
   });
@@ -72,12 +82,14 @@ try {
 
   function add(p, dir) {
     if (list.length >= MAX) return;
+    // すでにある所には重ねて置かない(重なると弾け飛ぶ)
+    if (list.some(d => Math.hypot(d.body.position.x - p.x, d.body.position.z - p.z) < .03 && Math.abs(d.floor.position.y - p.y) < .06)) return;
     const yaw = Math.atan2(dir.x, dir.z);
-    const floor = new C.Body({ mass: 0, shape: new C.Box(new C.Vec3(.035, .01, GAP / 2)) });
+    const floor = new C.Body({ mass: 0, material: floorMat, shape: new C.Box(new C.Vec3(.035, .01, GAP / 2)) });
     floor.position.set(p.x, p.y - .01, p.z); floor.quaternion.setFromEuler(0, yaw, 0);
 
     const body = new C.Body({
-      mass: .025, shape: new C.Box(new C.Vec3(W / 2, H / 2, T / 2)),
+      mass: .025, material: domMat, shape: new C.Box(new C.Vec3(W / 2, H / 2, T / 2)),
       linearDamping: .01, angularDamping: stable ? .08 : .01, sleepSpeedLimit: stable ? .03 : .01, sleepTimeLimit: .5
     });
     body.position.set(p.x, p.y + H / 2 + .0005, p.z);
@@ -88,17 +100,20 @@ try {
     mesh.position.copy(body.position); mesh.quaternion.copy(body.quaternion);
     world.addBody(floor); world.addBody(body); scene.add(mesh);
     list.push({ body, floor, mesh, dir: dir.clone(), kicked: 0 });
+    updateGround();
   }
 
   function remove() {
     const d = list.pop(); if (!d) return;
-    world.removeBody(d.body); world.removeBody(d.floor); scene.remove(d.mesh);
+    world.removeBody(d.body); world.removeBody(d.floor); scene.remove(d.mesh); updateGround();
   }
 
   function kick(d, vec) {
     const now = performance.now();
     if (now - d.kicked < 500) return; // 毎フレーム押し続けない
-    d.kicked = now; d.body.wakeUp();
+    d.kicked = now;
+    for (const o of list) { o.body.allowSleep = false; o.body.wakeUp(); }
+    awakeUntil = now + 8000;
     const dir = vec.lengthSq() > .01 ? vec : d.dir, f = .004;
     // 2番目の引数は「重心から見た位置」
     d.body.applyImpulse(new C.Vec3(dir.x * f, 0, dir.z * f), new C.Vec3(0, H * .35, 0));
@@ -122,19 +137,23 @@ try {
     return best;
   }
 
+  let depthState = 'この端末では深度が使えません';
   function updateOcc(xr, ref) {
     depthU.uOn.value = 0;
-    if (!useOcc || !xr.getDepthInformation) return;
+    if (!xr.getDepthInformation) return;
     const view = xr.getViewerPose(ref)?.views[0]; if (!view) return;
-    let info = null; try { info = xr.getDepthInformation(view); } catch { return; }
-    const vp = getCam().viewport;
-    if (!info?.data || !vp) return;
+    let info = null;
+    try { info = xr.getDepthInformation(view); } catch (e) { depthState = '深度エラー: ' + e.message; return; }
+    if (!info?.data) { depthState = '深度データがまだ来ていません(端末をゆっくり動かしてね)'; return; }
+    depthState = '深度OK ' + info.width + '×' + info.height;
+    if (!useOcc) return;
+    const raw = xr.session.depthDataFormat === 'float32' ? new Float32Array(info.data) : new Uint16Array(info.data);
     if (!depthTex || depthTex.image.width !== info.width || depthTex.image.height !== info.height) {
       depthTex?.dispose();
-      depthTex = new THREE.DataTexture(new Uint8Array(info.data.byteLength), info.width, info.height, THREE.RGFormat, THREE.UnsignedByteType);
+      depthTex = new THREE.DataTexture(new Float32Array(info.width * info.height), info.width, info.height, THREE.RedFormat, THREE.FloatType);
     }
-    depthTex.image.data.set(new Uint8Array(info.data));
-    depthTex.needsUpdate = true;
+    depthTex.image.data.set(raw); depthTex.needsUpdate = true;
+    const vp = getCam().viewport;
     depthU.uTex.value = depthTex; depthU.uScale.value = info.rawValueToMeters;
     depthU.uRes.value.set(vp.z, vp.w);
     depthU.uUv.value.fromArray(info.normDepthBufferFromNormView.matrix); depthU.uOn.value = 1;
@@ -181,6 +200,7 @@ try {
           processXR(xr, ref);
         }
         if (list.length) {
+          if (awakeUntil && performance.now() > awakeUntil) { awakeUntil = 0; for (const d of list) d.body.allowSleep = true; }
           world.step(1 / 120, dt, 6);
           for (const d of list) {
             if (d.body.position.y < d.floor.position.y - 1) d.body.sleep(); // 落ちたら計算を止める
@@ -197,7 +217,7 @@ try {
     try {
       const session = await navigator.xr.requestSession('immersive-ar', {
         requiredFeatures: ['local-floor', 'hit-test'], optionalFeatures: ['dom-overlay', 'depth-sensing'],
-        domOverlay: { root: $('ui') }, depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha'] }
+        domOverlay: { root: $('ui') }, depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] }
       });
       // three.js 0.170はCPU深度だと毎フレーム例外を出して止まるので、three側には深度を見せない
       const features = Array.from(session.enabledFeatures || []).filter(f => f !== 'depth-sensing');
@@ -209,7 +229,7 @@ try {
       session.addEventListener('selectstart', e => { activeInput = e.inputSource; mode = null; lastPos = null; });
       session.addEventListener('selectend', () => { activeInput = null; mode = null; lastPos = null; });
       session.addEventListener('end', () => location.reload());
-      say('v21: なぞって並べて、ドミノをタップすると倒れます。');
+      say('v22: なぞって並べて、ドミノをタップすると倒れます。');
     } catch (e) { say('開始失敗: ' + e.message); }
   };
   $('stab').onclick = () => {
@@ -220,13 +240,14 @@ try {
   $('occ').onclick = () => {
     useOcc = !useOcc; document.body.classList.toggle('occ', useOcc);
     $('occ').textContent = useOcc ? '手前隠し:ON' : '手前隠し:OFF';
+    say(depthState);
   };
   $('undo').onclick = remove;
   $('clear').onclick = () => { while (list.length) remove(); lastPos = null; };
 
   const ok = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
   $('start').disabled = !ok;
-  say(ok ? 'v21: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
+  say(ok ? 'v22: 床や机を映して「ARをはじめる」を押してね。' : 'このブラウザはARに未対応です。');
 } catch (e) { say('初期化エラー: ' + e.message); }
 </script>
 </body>
